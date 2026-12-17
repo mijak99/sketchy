@@ -1,0 +1,8 @@
+project_name: "sketchy"
+default_status: "To Do"
+statuses: ["To Do", "In Progress", "Review", "Done"]
+labels: ["feat", "fix", "chore", "docs", "refactor", "perf", "test", "build", "ci", "security"]
+definition_of_done: ["devkit check passes"]
+auto_commit: true
+bypass_git_hooks: false
+task_prefix: "task"

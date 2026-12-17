@@ -1,0 +1,159 @@
+# Modeler UX
+
+The whole of sketchy's user interface. A SketchUp user finds the same tools, shortcuts, modifier keys, inference colours, mouse navigation and panel names, and can work without relearning ([ADR 0003](../adr/0003-sketchup-interaction-conventions.md)). Icons, theme and name are sketchy's own. The mechanics behind it are in [interaction.md](interaction.md).
+
+## Screen
+
+```
++--------------------------------------------------------------------------------+
+| File  Edit  View  Camera  Draw  Tools  Window  Help                            |
++----+---------------------------------------------------------+-----------------+
+|S La|  [Scene 1] [Scene 2] [Plan]                             | > Entity Info   |
+|B E |                                                         | > Materials     |
+|G   |                         |  (blue axis)                  | > Components    |
+|L   |                         |                               | > Tags          |
+|R RR|                         +------- (red axis)             | > Scenes        |
+|C Po|                        /                                | > Outliner      |
+|A 2A|                       / (green axis)                    |                 |
+|M P |                                                         |                 |
+|... |                      viewport                          |                 |
++----+---------------------------------------------------------+-----------------+
+| Select a face to push or pull. Ctrl = copy face.       | Distance | 2400 mm     |
++--------------------------------------------------------------------------------+
+```
+
+- **Menu bar**: File, Edit, View, Camera, Draw, Tools, Window, Help, holding the same commands under the same menus as SketchUp.
+- **Toolbar**: a two-column tool set on the left, in SketchUp's Large Tool Set order: Select/Lasso, Paint Bucket/Eraser, Make Component, Line, Rectangle/Rotated Rectangle, Circle/Polygon, Arc/2 Point Arc, Move/Push/Pull, Rotate/Follow Me, Scale/Offset, Tape Measure/Dimensions, Protractor/Text, Axes, then Orbit/Pan, Zoom/Zoom Window, Zoom Extents/Previous and Section Plane. Tools sketchy lacks leave no gap.
+- **Scene tabs**: above the viewport, one per scene; clicking a tab animates the camera to it.
+- **Viewport**: red, green and blue axes for X, Y and Z, a horizon and a ground plane. Front faces have a light default colour and back faces blue-grey, so reversed faces stand out.
+- **Tray**: collapsible panels on the right: Entity Info, Materials, Components, Tags, Scenes, Outliner.
+- **Units**: a new document is in millimetres.
+- **Status bar**: on the left, the active tool's hint and modifier keys; on the right, the Measurements box with its label (Length, Distance, Angle, Dimensions…) and value.
+
+## Keyboard
+
+Shortcuts and modifier keys match SketchUp's 2026 defaults, so the same fingers do the same things. Shortcuts can be remapped in the preferences file. Modifiers below are named for Windows and Linux; macOS swaps them as SketchUp for Mac does:
+
+| Windows and Linux | macOS |
+|---|---|
+| Ctrl (tool modifier: copy, add, toggle) | Option |
+| Alt (tool modifier: auto-fold, sample, centre…) | Command |
+| Shift | Shift |
+| Ctrl + key (menu command) | Command + key |
+
+Exceptions on macOS, as SketchUp for Mac has them:
+
+- Alt becomes Option, not Command, for Rectangle's draw-from-centre, Lasso's add (Shift+Option removes) and Orbit's gravity-off.
+- Eraser's unsoften is Option+Shift.
+- Redo is Shift+Command+Z.
+- Line's inference lock is Shift only.
+
+### Commands
+
+| Key | Command |
+|---|---|
+| Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S | New, Open, Save, Save As |
+| Ctrl+Z, Ctrl+Y | Undo, Redo |
+| Ctrl+X, Ctrl+C, Ctrl+V, Delete | Cut, Copy, Paste, Erase |
+| Ctrl+A, Ctrl+T | Select All, Select None |
+| G | Make Component |
+| Shift+Z | Zoom Extents |
+| K | Back Edges |
+| Shift+S | Search: type a tool or command name, Enter runs it |
+| Esc | Cancel the operation in progress, or leave the group being edited |
+
+### Navigation
+
+| Input | Does |
+|---|---|
+| Middle drag | Orbit |
+| Shift + middle drag | Pan |
+| Scroll | Zoom towards the cursor |
+| Double middle click | Centre the view on the point clicked |
+| O, H, Z | Orbit, Pan and Zoom tools. In Orbit, Shift pans and Alt turns off gravity-weighted orbit; in Zoom, Shift-drag changes the field of view |
+| Camera menu | Standard views (Iso, Top, Front, Right, Back, Left, Bottom), Perspective, Parallel Projection, Zoom Window, Previous |
+
+Navigation works in the middle of any tool operation without cancelling it.
+
+### Tools
+
+| Tool | Key | Modifiers | Typed values |
+|---|---|---|---|
+| Select | Space | Ctrl adds, Shift toggles, Ctrl+Shift removes. Dragging left to right selects what is fully inside, right to left what the box crosses. Double-click selects a face with its edges, or enters a group. Triple-click selects everything connected. | |
+| Lasso | Shift+Space | Shift toggles, Alt adds, Shift+Alt removes | |
+| Line | L | Shift or Alt locks the current inference (the Windows card prints Alt, the Mac card and every other tool Shift; both work); arrows lock direction | Length |
+| 2 Point Arc | A | Arrows lock direction | Bulge; `500r` radius; `12s` segments |
+| Arc (centre) | | Arrows lock direction | Radius, then angle; `12s` segments |
+| Rectangle | R | Alt draws from the centre | `length,width` |
+| Rotated Rectangle | | Shift locks direction and plane; Alt locks the drawing plane after the first click | `width,angle` |
+| Circle | C | Shift locks the current inference | Radius; `24s` segments |
+| Polygon | | Shift locks the current inference | Radius; `6s` sides |
+| Push/Pull | P | Ctrl pushes or pulls a copy of the face, leaving the original in place; double-click repeats the last distance | Distance |
+| Follow Me | | Alt uses the face's perimeter as the path | |
+| Offset | F | Alt lets the result overlap | Distance |
+| Move | M | Ctrl copies (repeatedly); Shift locks the current inference; Alt auto-folds; arrows lock direction | Distance; after a copy, `5x` copies in a row or `/5` copies in between |
+| Rotate | Q | Ctrl rotates a copy; arrows lock the rotation plane | Angle, or a slope such as `3:12`; after a copy, `5x` or `/5` |
+| Scale | S | Ctrl scales about the centre; Shift toggles uniform | Factor (`1.5`), or a length with a unit (`10m`) |
+| Tape Measure | T | Ctrl toggles making a guide; arrows lock direction | After measuring, a length resizes the model, or the group being edited, to make that distance the typed length |
+| Protractor | | Ctrl toggles making a guide; arrows lock the rotation plane | Angle |
+| Dimensions | | | |
+| Text | | | |
+| Axes | | | |
+| Section Plane | | | |
+| Eraser | E | Shift hides, Ctrl softens and smooths, Alt unsoftens | |
+| Paint Bucket | B | Ctrl paints matching adjacent faces; Shift paints every face in the model that has the same material; Ctrl+Shift does so within the same object; Alt samples | |
+
+Every drawing tool closes a coplanar loop into a face. Drawing an edge across a face splits it. Pushing a face down onto a parallel face behind it cuts a hole through.
+
+Values are typed straight away, without clicking the Measurements box, and use the document's units unless typed with a suffix (`3m`, `2'6"`). Typing after an operation completes changes that operation.
+
+There is deliberately no Freehand, Pie, 3 Point Arc, 3D Text, Flip, Tag tool, walkthrough camera tools (Position Camera, Walk, Look Around), Solid Tools, Sandbox, Dynamic Components or Warehouse features.
+
+## Inference
+
+While a tool runs, the cursor snaps to the inference with the highest rank and shows it:
+
+| Inference | Shown as | Tooltip |
+|---|---|---|
+| Endpoint | green dot | Endpoint |
+| Midpoint | cyan dot | Midpoint |
+| Intersection | black cross | Intersection |
+| Circle centre | green dot | Center |
+| Guide point | black dot | Guide Point |
+| On edge | red square | On Edge |
+| On face | blue diamond | On Face |
+| Along an axis | line in the axis colour | On Red Axis / On Green Axis / On Blue Axis |
+| Parallel or perpendicular to an edge | magenta line | Parallel to Edge / Perpendicular to Edge |
+| Aligned with a point | dotted line in the axis colour | From Point |
+
+Hovering an edge or point for a moment makes it the reference for parallel, perpendicular and from-point inferences. Holding Shift (Shift or Alt in Line) locks the current inference and thickens its line; the right, left and up arrows lock the red, green and blue axes, and the down arrow locks parallel or perpendicular to the reference edge.
+
+## Groups and components
+
+- G makes a component from the selection; the context menu also offers Make Group.
+- Double-click enters a group or component for editing. Everything outside it fades, and Esc or a click outside leaves.
+- Editing one instance of a component changes them all; Make Unique on the context menu splits one off.
+- The Outliner lists the nesting of groups and components and selects them.
+
+## Tags, scenes and sections
+
+- Tags apply to groups and components. The Tags panel toggles each one's visibility; Untagged always exists.
+- A scene stores the camera, tag visibility and active section planes. The Scenes panel adds, updates and orders scenes.
+- A section plane placed on a face cuts the model in the viewport. Its context menu activates it, reverses it, and exports the cut as DXF.
+
+## Context menu
+
+Right-click shows the commands for what is under the cursor or selected: Erase, Hide, Edit Group / Edit Component, Make Unique, Make Group, Make Component, Explode, Reverse Faces, Intersect Faces, Soften/Smooth Edges, Zoom Selection, Entity Info, and Export Section as DXF on a section plane.
+
+## States
+
+| State | What the user sees |
+|---|---|
+| Empty | A new document from the template: axes, ground plane, the Select tool, and the hint "Select objects. Shift to extend select. Drag mouse to select multiple." |
+| Loading | Opening a file shows its name in the title bar at once and a progress bar in the status bar; the window stays responsive and the model appears when read. |
+| Refreshing | A reference scan shows its geometry first, untextured, and its textures fill in while the user keeps working. |
+| Importing | A large import reads in the background with progress in the status bar; when ready, the imported group is attached to the cursor for placing. |
+| Saving | Save and autosave never block the viewport; the status bar shows the time of the last save. |
+| Error | A failed operation leaves the model unchanged and explains why in the status bar. A file that fails to open shows a message naming the file and the reason; the current document stays open. |
+
+Nothing waits on the network: the only requests are reads of local files.

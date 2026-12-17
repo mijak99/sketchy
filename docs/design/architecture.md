@@ -1,0 +1,48 @@
+# Architecture
+
+## Context
+
+sketchy is a desktop 3D modeler for architecture and construction work. It has one user, who works on Windows, macOS and Linux. It models with planar faces and push/pull, and its interaction follows SketchUp's so that SketchUp skills carry over ([ADR 0003](../adr/0003-sketchup-interaction-conventions.md)). It runs entirely on the local machine: there is deliberately no network access, account or telemetry.
+
+Its one external partner is meshar, the photogrammetry service: sketchy imports meshar's scans, fitted primitives and drawings, and exports drawings in the same DXF conventions ([meshar-interop.md](meshar-interop.md)).
+
+## Components
+
+```mermaid
+flowchart LR
+  Shell[App shell<br/>window, panels, input] --> Tools[Tools & inference]
+  Tools -->|preview| Renderer
+  Tools -->|edit| Model
+  Model --> Geometry[Geometry ops]
+  Model --> Undo
+  Model --> Renderer
+  Model <--> IO[File I/O<br/>native, glTF, DXF]
+```
+
+- **App shell**: one native window per document, the panels and menus around the viewport, and routing of input to the active tool. Built on winit and egui ([ADR 0001](../adr/0001-rust-wgpu-egui-native-app.md)).
+- **Tools & inference**: one state machine per tool, the inference engine that turns the cursor into a precise point, and the Measurements box. See [interaction.md](interaction.md).
+- **Model**: the document, its component definitions and their instances, tags, scenes, section planes, materials, guides, dimensions, text and reference scans. Each definition owns one surface mesh ([ADR 0002](../adr/0002-planar-surface-mesh-per-group.md)). A reference scan is a locked, textured triangle mesh with its own triangle index for surface snapping; its triangles are never edited or merged, its placement and scale are ordinary undoable changes, and its textures load after its geometry.
+- **Geometry ops**: face finding, edge splitting and merging, push/pull, intersection and offset. Each op works on one mesh and either completes or leaves it untouched.
+- **Renderer**: wgpu. Each definition's triangles and edges live in GPU buffers that are rebuilt only for faces an edit touched; components draw instanced. Picking reads an object-ID buffer. Section planes clip in the shader.
+- **Undo**: before a tool commits, the meshes it will touch are snapshotted; one tool commit is one undo step.
+- **File I/O**: the native document format, glTF import and export, DXF import and export.
+
+## Data & state
+
+- Model coordinates are f64. The renderer sends f32 positions relative to each mesh's bounding-box centre and draws relative to the camera, so geometry far from the world origin, such as a georeferenced site plan, does not jitter.
+- A mesh keeps these invariants after every op: every face is planar within the model tolerance, vertices closer than the tolerance are one vertex, and edges that cross within a mesh are split at the crossing. Ops check the invariants in debug builds.
+- Geometry in different groups or components never merges; that is what groups are for.
+- The native file is a versioned binary serialization of the document. Saving writes a temporary file and renames it over the document, so a crash never leaves a half-written file. Autosave writes a recovery copy beside the document.
+
+## Cross-cutting
+
+- **Robustness**: orientation and intersection tests use exact predicates; tolerances decide only which points count as the same point.
+- **Performance**: the inference engine answers within one frame of a mouse move. An edit costs time in proportion to the mesh it touches, not to the model; undo snapshots and spatial-index rebuilds are per mesh, so a large ungrouped mesh makes its own edits slower, and grouping keeps them fast, as in SketchUp.
+- **Errors**: an op that fails leaves the model as it was and says why in the status bar.
+- **Preferences**: units, shortcuts and the default template live in a preferences file in the OS config folder.
+
+## Decisions
+
+- [0001. Rust, wgpu and egui as a native app](../adr/0001-rust-wgpu-egui-native-app.md)
+- [0002. Planar surface mesh per group, not a solid kernel](../adr/0002-planar-surface-mesh-per-group.md)
+- [0003. SketchUp's interaction conventions](../adr/0003-sketchup-interaction-conventions.md)

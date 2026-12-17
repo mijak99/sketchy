@@ -1,0 +1,7 @@
+schema = 1
+profile = "flow@1"
+
+[[system]]
+name = "sketchy"
+path = "."
+tag = "v{version}"
