@@ -22,7 +22,7 @@ flowchart LR
 - **App shell**: one native window per document, the panels and menus around the viewport, and routing of input to the active tool. Built on winit and egui ([ADR 0001](../adr/0001-rust-wgpu-egui-native-app.md)).
 - **Tools & inference**: one state machine per tool, the inference engine that turns the cursor into a precise point, and the Measurements box. See [interaction.md](interaction.md).
 - **Model**: the document, its component definitions and their instances, tags, scenes, section planes, materials, guides, dimensions, text and reference scans. Each definition owns one surface mesh ([ADR 0002](../adr/0002-planar-surface-mesh-per-group.md)). A reference scan is a locked, textured triangle mesh with its own triangle index for surface snapping; its triangles are never edited or merged, its placement and scale are ordinary undoable changes, and its textures load after its geometry.
-- **Geometry ops**: face finding, edge splitting and merging, push/pull, intersection and offset. Each op works on one mesh and either completes or leaves it untouched.
+- **Geometry ops**: face finding, edge splitting and merging, push/pull, intersection and offset. Each op works on one mesh and either completes or leaves it untouched. The mesh and its face finding are in [surface-mesh.md](surface-mesh.md).
 - **Renderer**: wgpu. Each definition's triangles and edges live in GPU buffers that are rebuilt only for faces an edit touched; components draw instanced. Picking reads an object-ID buffer. Section planes clip in the shader.
 - **Undo**: before a tool commits, the meshes it will touch are snapshotted; one tool commit is one undo step.
 - **File I/O**: the native document format, glTF import and export, DXF import and export.
