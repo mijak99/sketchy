@@ -8,6 +8,7 @@ updated_date: '2026-12-17T22:35:00Z'
 labels:
   - feat
 dependencies:
+  - TASK-2
   - TASK-3
 ---
 
