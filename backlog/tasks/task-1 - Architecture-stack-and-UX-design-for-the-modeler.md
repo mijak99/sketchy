@@ -1,11 +1,12 @@
 ---
 id: TASK-1
 title: Architecture, stack and UX design for the modeler
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-17T22:26:00Z'
 updated_date: '2026-12-17T22:26:00Z'
-labels: []
+labels:
+  - docs
 dependencies: []
 ---
 
@@ -28,3 +29,9 @@ Write the design baseline before any code: UX design (SketchUp-compatible intera
 <!-- DOD:BEGIN -->
 - [ ] #1 devkit check passes
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Triage: docs, no spec (specs come with each feature ticket). Risk: ambiguity low, impact radius high (baseline for everything), reversibility easy, UI impact new.
+<!-- SECTION:NOTES:END -->
