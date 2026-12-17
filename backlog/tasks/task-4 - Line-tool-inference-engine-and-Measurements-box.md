@@ -1,10 +1,10 @@
 ---
 id: TASK-4
 title: Line tool, inference engine and Measurements box
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-17T22:35:00Z'
-updated_date: '2026-12-17T22:56:00Z'
+updated_date: '2026-12-17T23:22:00Z'
 labels:
   - feat
 dependencies:
