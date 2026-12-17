@@ -1,6 +1,7 @@
 //! sketchy: the app shell. `sketchy --screenshot <file.png>` renders one frame
 //! offscreen and saves it instead of opening a window.
 
+mod line;
 mod render;
 mod ui;
 
@@ -115,6 +116,8 @@ impl ApplicationHandler for Shell {
                     viewport: self.app.viewport,
                     camera: &self.app.camera,
                     show_axes: self.app.show_axes,
+                    mesh: &self.app.mesh,
+                    mesh_version: self.app.mesh_version,
                 };
                 r.renderer.render(&r.device, &r.queue, &view, &self.ctx, output, &frame);
                 r.window.pre_present_notify();
@@ -140,8 +143,8 @@ impl ApplicationHandler for Shell {
     }
 }
 
-/// Renders the default window at 1400 x 900 into a PNG.
-fn screenshot(path: &str) {
+/// Renders the window at 1400 x 900 into a PNG, after a frame for each list of input events.
+fn screenshot(path: &str, app: &mut ui::App, frames: Vec<Vec<egui::Event>>) {
     let (w, h) = (1400u32, 900u32);
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let (_, device, queue) = pollster::block_on(device(&instance, None));
@@ -158,17 +161,30 @@ fn screenshot(path: &str) {
     });
     let mut renderer = Renderer::new(&device, format);
     let ctx = egui::Context::default();
-    let mut app = ui::App::default();
-    let input = || egui::RawInput {
+    let input = |events, time| egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))),
+        events,
+        time: Some(time),
         ..Default::default()
     };
-    // The first pass sizes the panels; the second lays out with those sizes.
-    let mut first = ctx.run_ui(input(), |ui| app.ui(ui));
-    let mut output = ctx.run_ui(input(), |ui| app.ui(ui));
-    first.textures_delta.append(std::mem::take(&mut output.textures_delta));
-    output.textures_delta = std::mem::take(&mut first.textures_delta);
-    let frame = Frame { size: [w, h], pixels_per_point: 1.0, viewport: app.viewport, camera: &app.camera, show_axes: app.show_axes };
+    // The first pass sizes the panels; the next lay out with those sizes.
+    let mut textures = egui::TexturesDelta::default();
+    let mut output = ctx.run_ui(input(vec![], 0.0), |ui| app.ui(ui));
+    for (i, events) in std::iter::once(vec![]).chain(frames).enumerate() {
+        textures.append(std::mem::take(&mut output.textures_delta));
+        output = ctx.run_ui(input(events, 0.1 * (i + 1) as f64), |ui| app.ui(ui));
+    }
+    textures.append(std::mem::take(&mut output.textures_delta));
+    output.textures_delta = textures;
+    let frame = Frame {
+        size: [w, h],
+        pixels_per_point: 1.0,
+        viewport: app.viewport,
+        camera: &app.camera,
+        show_axes: app.show_axes,
+        mesh: &app.mesh,
+        mesh_version: app.mesh_version,
+    };
     renderer.render(&device, &queue, &texture.create_view(&Default::default()), &ctx, output, &frame);
 
     let row = (w * 4).div_ceil(256) * 256;
@@ -204,8 +220,42 @@ fn main() {
     if let [_, flag, path] = args.as_slice()
         && flag == "--screenshot"
     {
-        return screenshot(path);
+        return screenshot(path, &mut ui::App::default(), vec![]);
     }
     let event_loop = EventLoop::new().expect("no event loop");
     event_loop.run_app(&mut Shell::default()).expect("event loop failed");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Key, Modifiers, PointerButton};
+    use glam::dvec3;
+
+    /// Draws a rectangle with the Line tool, then starts a line along the red axis, and saves the
+    /// window to target/line-tool.png for a look against modeler-ux.md.
+    #[test]
+    #[ignore = "needs a GPU; writes target/line-tool.png"]
+    fn line_tool_screenshot() {
+        const OUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/line-tool.png");
+        let mut app = ui::App::default();
+        // Lay out once so the viewport is known, then aim at model points.
+        screenshot(OUT, &mut app, vec![]);
+        let key = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        let mut frames = vec![vec![key(Key::L)]];
+        let corners = [dvec3(0.0, 0.0, 0.0), dvec3(1500.0, 0.0, 0.0), dvec3(1500.0, 1000.0, 0.0), dvec3(0.0, 1000.0, 0.0)];
+        for p in corners.iter().chain([&corners[0], &corners[2]]) {
+            let pos = app.to_screen(*p).expect("in view");
+            frames.push(vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                let button = Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+                frames.push(vec![Event::PointerMoved(pos), button]);
+            }
+        }
+        frames.push(vec![Event::PointerMoved(app.to_screen(dvec3(1505.0, 497.0, 0.0)).expect("in view"))]);
+        // One more frame, as the repaint the inference asks for.
+        frames.push(vec![]);
+        screenshot(OUT, &mut app, frames);
+        assert_eq!(app.mesh.faces().len(), 1);
+    }
 }

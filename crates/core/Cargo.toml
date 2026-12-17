@@ -4,5 +4,6 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+earcut = "0.4"
 glam = "0.34"
 robust = "1.2"

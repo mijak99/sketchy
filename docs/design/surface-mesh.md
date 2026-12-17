@@ -25,6 +25,10 @@ The plane's edges are projected onto the coordinate plane most nearly parallel t
 
 Only regions with one of the added edges on a cycle change. Such a region keeps the face that lay on that side of its edges before; when two regions share one old face, it was split, and the one with the larger area net of holes keeps it while the other becomes a copy. A region with no old face becomes a new face when an added edge is on its outer cycle; it faces like the face of a region across its outer cycle, such as the face it is a hole in, or else the negative side of the plane's dominant axis.
 
+## Drawing and picking
+
+`Mesh::triangles` triangulates a face for the renderer: its loops are projected onto the coordinate plane most nearly parallel to it and triangulated with earcut ([ADR 0004](../adr/0004-earcut-face-triangulation.md)), each triangle turned to run counter-clockwise about the face's normal. `Mesh::face_contains` tests a point in a face's plane against its loops with the exact winding test, for picking faces with a ray.
+
 ## Robustness
 
 - Orientation tests (angular order, crossings, point in polygon) use exact predicates from the `robust` crate on unrounded coordinates.

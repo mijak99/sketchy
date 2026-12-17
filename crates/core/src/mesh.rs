@@ -75,6 +75,50 @@ impl Mesh {
         self.vertices[v.0].pos
     }
 
+    /// The smallest box (min, max) holding every vertex, or `None` for an empty mesh.
+    pub fn bounds(&self) -> Option<(DVec3, DVec3)> {
+        let first = self.vertices.first()?.pos;
+        Some(self.vertices.iter().fold((first, first), |(lo, hi), v| (lo.min(v.pos), hi.max(v.pos))))
+    }
+
+    /// Whether `p`, a point in face `f`'s plane, lies inside the face and outside its holes.
+    pub fn face_contains(&self, f: FaceId, p: DVec3) -> bool {
+        let k = dominant_axis(self.faces[f.0].normal);
+        let poly = |l: &Vec<HalfEdge>| l.iter().map(|h| proj(self.pos(h.from), k)).collect();
+        let q = proj(p, k);
+        let face = &self.faces[f.0];
+        inside(q, poly(&face.outer)) && !face.holes.iter().any(|h| inside(q, poly(h)))
+    }
+
+    /// Face `f` as triangles, each counter-clockwise about the face's normal.
+    pub fn triangles(&self, f: FaceId) -> Vec<[VertexId; 3]> {
+        let face = &self.faces[f.0];
+        let k = dominant_axis(face.normal);
+        let verts: Vec<VertexId> = self.loops(f).flatten().map(|h| h.from).collect();
+        let holes: Vec<usize> = face
+            .holes
+            .iter()
+            .scan(face.outer.len(), |start, h| {
+                let s = *start;
+                *start += h.len();
+                Some(s)
+            })
+            .collect();
+        let mut out: Vec<usize> = Vec::new();
+        let pts = verts.iter().map(|&v| {
+            let c = proj(self.pos(v), k);
+            [c.x, c.y]
+        });
+        earcut::Earcut::new().earcut(pts, &holes, &mut out);
+        out.chunks(3)
+            .map(|t| {
+                let [a, b, c] = [verts[t[0]], verts[t[1]], verts[t[2]]];
+                let n = (self.pos(b) - self.pos(a)).cross(self.pos(c) - self.pos(a));
+                if n.dot(face.normal) >= 0.0 { [a, b, c] } else { [a, c, b] }
+            })
+            .collect()
+    }
+
     /// The vertex a half-edge runs to.
     pub fn to(&self, h: HalfEdge) -> VertexId {
         let [a, b] = self.edges[h.edge.0].ends;

@@ -6,6 +6,8 @@ code: NAV
 
 Purpose: the user sees the model in a 3D viewport and moves the camera around it with SketchUp's mouse gestures, keys and Camera menu commands, without leaving the tool they are using.
 
+The point under the cursor is the point that pan, zoom and recentre pivot on (NAV-016).
+
 ## Requirements
 
 ### NAV-001: Axes, horizon and ground
@@ -78,3 +80,11 @@ Camera > Previous SHALL return the camera to where it was before the last naviga
 ### NAV-014: Default view
 Status: approved
 A new document SHALL open in perspective, looking along the Iso direction, framing the empty model's extents.
+
+### NAV-015: Model geometry
+Status: approved
+The viewport SHALL draw the model's faces, front faces in a light colour and back faces in blue-grey, and its edges as black lines in front of the faces they bound.
+
+### NAV-016: Point under the cursor
+Status: approved
+The point under the cursor SHALL be the point of the nearest face the cursor's ray hits; without one, the point of an edge within 10 pixels of the cursor; without one, the ground plane where the ray meets it within 20 target distances, else the ray's point at the target's depth.

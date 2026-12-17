@@ -1,12 +1,18 @@
 //! The window's panels (modeler-ux.md, Screen) and the viewport's navigation input.
 
-use egui::{Key, Modifiers, PointerButton, Pos2, Rect, Sense, Vec2};
+use egui::{Color32, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
 use glam::{DVec2, DVec3};
 use sketchy_core::camera::{Camera, StandardView};
+use sketchy_core::inference::{Arrow, DWELL, Engine, Inference, Kind, MeshIndex, Probe, pick};
+use sketchy_core::mesh::Mesh;
+use sketchy_core::units::{format_length, parse_length};
+
+use crate::line::LineTool;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Select,
+    Line,
     Orbit,
     Pan,
     Zoom,
@@ -29,7 +35,7 @@ pub const TOOLBAR: &[&[Button]] = &[
     &[("S", "Select", "Space", Some(Action::Tool(Tool::Select))), ("La", "Lasso", "Shift+Space", None)],
     &[("B", "Paint Bucket", "B", None), ("E", "Eraser", "E", None)],
     &[("G", "Make Component", "G", None)],
-    &[("L", "Line", "L", None)],
+    &[("L", "Line", "L", Some(Action::Tool(Tool::Line)))],
     &[("R", "Rectangle", "R", None), ("RR", "Rotated Rectangle", "", None)],
     &[("C", "Circle", "C", None), ("Po", "Polygon", "", None)],
     &[("A", "Arc", "", None), ("2A", "2 Point Arc", "A", None)],
@@ -60,6 +66,57 @@ const SCROLL_ZOOM: f64 = 0.8;
 /// Scrolls closer together than this, in seconds, are one step for Previous.
 const SCROLL_GAP: f64 = 0.5;
 
+const RED_AXIS: Color32 = Color32::from_rgb(217, 26, 26);
+const GREEN_AXIS: Color32 = Color32::from_rgb(26, 153, 26);
+const BLUE_AXIS: Color32 = Color32::from_rgb(26, 26, 217);
+const MAGENTA: Color32 = Color32::from_rgb(230, 0, 230);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Marker {
+    Dot,
+    Cross,
+    Square,
+    Diamond,
+}
+
+/// How an inference shows at the cursor (modeler-ux.md, Inference): a marker for a point,
+/// and the colour of its marker or line.
+pub fn shown_as(kind: Kind) -> (Option<Marker>, Color32) {
+    match kind {
+        Kind::Endpoint => (Some(Marker::Dot), Color32::from_rgb(0, 170, 0)),
+        Kind::Midpoint => (Some(Marker::Dot), Color32::from_rgb(0, 200, 210)),
+        Kind::Intersection => (Some(Marker::Cross), Color32::BLACK),
+        Kind::OnEdge => (Some(Marker::Square), Color32::from_rgb(220, 0, 0)),
+        Kind::OnFace => (Some(Marker::Diamond), Color32::from_rgb(0, 0, 220)),
+        Kind::Axis(0) | Kind::FromPoint(0) => (None, RED_AXIS),
+        Kind::Axis(1) | Kind::FromPoint(1) => (None, GREEN_AXIS),
+        Kind::Axis(_) | Kind::FromPoint(_) => (None, BLUE_AXIS),
+        Kind::Parallel | Kind::Perpendicular => (None, MAGENTA),
+        Kind::Free => (None, Color32::BLACK),
+    }
+}
+
+/// The Line tool's segment takes the colour of the inference it runs along, else black (LINE-003).
+fn segment_colour(start: DVec3, inf: &Inference) -> Color32 {
+    inf.guides.iter().find(|g| g.from == start).map_or(Color32::BLACK, |g| shown_as(g.kind).1)
+}
+
+fn ndc_in(viewport: Rect, p: Pos2) -> DVec2 {
+    DVec2::new(
+        ((p.x - viewport.left()) / viewport.width() * 2.0 - 1.0) as f64,
+        (1.0 - (p.y - viewport.top()) / viewport.height() * 2.0) as f64,
+    )
+}
+
+fn probe(camera: &Camera, viewport: Rect, p: Pos2) -> Probe<'_> {
+    Probe {
+        camera,
+        aspect: (viewport.width() / viewport.height()) as f64,
+        height_px: viewport.height() as f64,
+        ndc: ndc_in(viewport, p),
+    }
+}
+
 pub struct App {
     pub camera: Camera,
     pub tool: Tool,
@@ -72,6 +129,19 @@ pub struct App {
     /// Where the current drag started, and the model point under it.
     press: Pos2,
     grab: DVec3,
+    pub mesh: Mesh,
+    /// Counts changes to `mesh`, so the renderer knows when to upload it again.
+    pub mesh_version: u64,
+    index: MeshIndex,
+    engine: Engine,
+    line: LineTool,
+    /// The cursor's inference while a drawing tool is active.
+    inference: Option<Inference>,
+    /// Shift or Alt was down in the last frame.
+    lock_held: bool,
+    /// Text typed into the Measurements box, and whether it failed to apply.
+    typed: String,
+    typed_bad: bool,
 }
 
 impl Default for App {
@@ -86,6 +156,15 @@ impl Default for App {
             last_scroll: f64::NEG_INFINITY,
             press: Pos2::ZERO,
             grab: DVec3::ZERO,
+            mesh: Mesh::new(),
+            mesh_version: 0,
+            index: MeshIndex::default(),
+            engine: Engine::default(),
+            line: LineTool::default(),
+            inference: None,
+            lock_held: false,
+            typed: String::new(),
+            typed_bad: false,
         }
     }
 }
@@ -93,6 +172,7 @@ impl Default for App {
 /// The status bar hint for a tool.
 pub fn hint(tool: Tool) -> &'static str {
     match tool {
+        Tool::Line => "Select start point.",
         Tool::Select => "Select objects. Shift to extend select. Drag mouse to select multiple.",
         Tool::Orbit => "Drag in direction to orbit. Shift = Pan, Alt = suspend gravity.",
         Tool::Pan => "Drag in direction to pan.",
@@ -111,15 +191,83 @@ impl App {
     }
 
     fn ndc(&self, p: Pos2) -> DVec2 {
-        let r = self.viewport;
-        DVec2::new(
-            ((p.x - r.left()) / r.width() * 2.0 - 1.0) as f64,
-            (1.0 - (p.y - r.top()) / r.height() * 2.0) as f64,
-        )
+        ndc_in(self.viewport, p)
     }
 
+    /// The point navigation pivots on (NAV-016): the model under the cursor, else the ground or the target's depth.
     fn point_under(&self, p: Pos2) -> DVec3 {
-        self.camera.point_under(self.ndc(p), self.aspect())
+        pick(&self.mesh, &self.index, &probe(&self.camera, self.viewport, p))
+            .unwrap_or_else(|| self.camera.point_under(self.ndc(p), self.aspect()))
+    }
+
+    /// Where a model point shows in the window, if it is in front of the camera.
+    pub fn to_screen(&self, p: DVec3) -> Option<Pos2> {
+        let c = &self.camera;
+        if c.perspective && (p - c.eye).dot(c.forward()) <= 0.0 {
+            return None;
+        }
+        let n = c.project(p, self.aspect());
+        let r = self.viewport;
+        Some(Pos2::new(
+            r.left() + (n.x as f32 + 1.0) / 2.0 * r.width(),
+            r.top() + (1.0 - n.y as f32) / 2.0 * r.height(),
+        ))
+    }
+
+    /// Call after every change to `mesh`.
+    pub fn mesh_changed(&mut self) {
+        self.index = MeshIndex::new(&self.mesh);
+        self.mesh_version += 1;
+    }
+
+    /// The status bar hint for the active tool in its current state.
+    fn hint(&self) -> &'static str {
+        match self.tool {
+            Tool::Line if self.line.start.is_some() && cfg!(target_os = "macos") => {
+                "Select end point or enter value. Shift = Lock inference, Arrows = Lock direction."
+            }
+            Tool::Line if self.line.start.is_some() => {
+                "Select end point or enter value. Shift or Alt = Lock inference, Arrows = Lock direction."
+            }
+            t => hint(t),
+        }
+    }
+
+    /// The Line tool's click at `p`.
+    fn line_click(&mut self, p: DVec3) {
+        if self.line.click(&mut self.mesh, p) {
+            self.mesh_changed();
+        }
+        self.line_moved();
+    }
+
+    /// After the line's start point moves: the inference follows it, freed of locks.
+    fn line_moved(&mut self) {
+        self.engine.reference = self.line.start;
+        self.engine.clear_locks();
+    }
+
+    /// Enter in the Measurements box: applies the typed value to the active tool.
+    fn apply_typed(&mut self) {
+        let toward = self.inference.as_ref().map(|i| i.point).or(self.line.start).unwrap_or_default();
+        let applied = match parse_length(&self.typed) {
+            Some(length) => self.line.typed(&mut self.mesh, length, toward),
+            None => false,
+        };
+        if applied {
+            self.mesh_changed();
+            self.line_moved();
+            self.typed.clear();
+        }
+        self.typed_bad = !applied;
+    }
+
+    /// Esc: cancels the operation in progress.
+    fn escape(&mut self) {
+        self.line.escape();
+        self.line_moved();
+        self.typed.clear();
+        self.typed_bad = false;
     }
 
     /// Records the camera for Previous before a navigation changes it.
@@ -130,11 +278,19 @@ impl App {
 
     pub fn run(&mut self, action: Action) {
         match action {
-            Action::Tool(t) => self.tool = t,
+            Action::Tool(t) => {
+                if t != self.tool {
+                    self.line = LineTool::default();
+                    self.engine = Engine::default();
+                    self.inference = None;
+                    self.typed.clear();
+                    self.typed_bad = false;
+                }
+                self.tool = t;
+            }
             Action::ZoomExtents => {
                 self.remember();
-                // The model has no geometry yet, so its extents are the empty model's.
-                self.camera.zoom_extents(None, self.aspect());
+                self.camera.zoom_extents(self.mesh.bounds(), self.aspect());
             }
             Action::Previous => {
                 if let Some(c) = self.history.pop() {
@@ -180,28 +336,55 @@ impl App {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
-        let keys: Vec<(Key, Modifiers)> = ctx.input(|i| {
-            i.events
-                .iter()
-                .filter_map(|e| match e {
-                    egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } => Some((*key, *modifiers)),
-                    _ => None,
-                })
-                .collect()
-        });
-        for (key, m) in keys {
-            if m.ctrl || m.command || m.alt {
-                continue;
+        let events = ctx.input(|i| i.events.clone());
+        for event in events {
+            match event {
+                // Values are typed straight away; once a value is started, letters go to it too (MEAS-001).
+                egui::Event::Text(t) if self.tool == Tool::Line => {
+                    if self.typed_bad {
+                        self.typed.clear();
+                        self.typed_bad = false;
+                    }
+                    if !self.typed.is_empty() || t.starts_with(|c: char| c.is_ascii_digit() || c == '.' || c == '-') {
+                        self.typed.push_str(&t);
+                    }
+                }
+                egui::Event::Key { key, pressed: true, repeat, modifiers: m, .. } => {
+                    let typing = !self.typed.is_empty() && !self.typed_bad;
+                    let arrow = match key {
+                        Key::ArrowRight => Some(Arrow::Right),
+                        Key::ArrowLeft => Some(Arrow::Left),
+                        Key::ArrowUp => Some(Arrow::Up),
+                        Key::ArrowDown => Some(Arrow::Down),
+                        _ => None,
+                    };
+                    match key {
+                        Key::Backspace if typing => {
+                            self.typed.pop();
+                        }
+                        Key::Enter if typing => self.apply_typed(),
+                        Key::Escape => self.escape(),
+                        _ if typing || repeat || m.ctrl || m.command || m.alt => {}
+                        _ if arrow.is_some() && self.tool == Tool::Line => {
+                            let toward = self.inference.as_ref().map_or(DVec3::ZERO, |i| i.point);
+                            self.engine.arrow(arrow.expect("matched"), toward);
+                        }
+                        _ => {
+                            let action = match (key, m.shift) {
+                                (Key::Space, false) => Action::Tool(Tool::Select),
+                                (Key::L, false) => Action::Tool(Tool::Line),
+                                (Key::O, false) => Action::Tool(Tool::Orbit),
+                                (Key::H, false) => Action::Tool(Tool::Pan),
+                                (Key::Z, false) => Action::Tool(Tool::Zoom),
+                                (Key::Z, true) => Action::ZoomExtents,
+                                _ => continue,
+                            };
+                            self.run(action);
+                        }
+                    }
+                }
+                _ => {}
             }
-            let action = match (key, m.shift) {
-                (Key::Space, false) => Action::Tool(Tool::Select),
-                (Key::O, false) => Action::Tool(Tool::Orbit),
-                (Key::H, false) => Action::Tool(Tool::Pan),
-                (Key::Z, false) => Action::Tool(Tool::Zoom),
-                (Key::Z, true) => Action::ZoomExtents,
-                _ => continue,
-            };
-            self.run(action);
         }
     }
 
@@ -290,17 +473,24 @@ impl App {
     pub fn measurement(&self) -> (&'static str, String) {
         match self.tool {
             Tool::Zoom => ("Field of View", format!("{:.2} deg", self.camera.fov_deg)),
+            Tool::Line if !self.typed.is_empty() => ("Length", self.typed.clone()),
+            Tool::Line => match (self.line.start, &self.inference) {
+                (Some(s), Some(i)) => ("Length", format_length(s.distance(i.point))),
+                _ => ("Length", String::new()),
+            },
             _ => ("", String::new()),
         }
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(hint(self.tool));
+            ui.label(self.hint());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (label, value) = self.measurement();
                 egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.add_sized([110.0, 16.0], egui::Label::new(value));
+                    let text = egui::RichText::new(value);
+                    let text = if self.typed_bad { text.color(Color32::RED) } else { text };
+                    ui.add_sized([110.0, 16.0], egui::Label::new(text));
                 });
                 ui.label(label);
             });
@@ -314,9 +504,10 @@ impl App {
             ui.input(|i| (i.modifiers, i.pointer.press_origin(), i.pointer.latest_pos(), i.time));
 
         let middle = response.dragged_by(PointerButton::Middle);
-        let primary = response.dragged_by(PointerButton::Primary) && self.tool != Tool::Select;
+        let navigating = matches!(self.tool, Tool::Orbit | Tool::Pan | Tool::Zoom | Tool::ZoomWindow);
+        let primary = response.dragged_by(PointerButton::Primary) && navigating;
         let started = response.drag_started_by(PointerButton::Middle)
-            || response.drag_started_by(PointerButton::Primary) && self.tool != Tool::Select;
+            || response.drag_started_by(PointerButton::Primary) && navigating;
         if started && let Some(p) = press {
             if self.tool != Tool::ZoomWindow || response.drag_started_by(PointerButton::Middle) {
                 self.remember();
@@ -383,6 +574,92 @@ impl App {
                 self.last_scroll = time;
                 self.camera.zoom_about(self.point_under(pos), SCROLL_ZOOM.powf(lines));
             }
+        }
+        if self.tool == Tool::Line {
+            self.line_input(ui, &response, latest, mods, time);
+        }
+    }
+
+    /// The Line tool's pointer input, and its inference drawn at the cursor.
+    fn line_input(&mut self, ui: &egui::Ui, response: &egui::Response, pointer: Option<Pos2>, mods: Modifiers, time: f64) {
+        // Off the viewport the last inference stays, for a value typed in the meantime.
+        let Some(pos) = pointer.filter(|p| self.viewport.contains(*p)) else { return };
+        // Hovering still for a moment sets the references (INF-005, INF-006).
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(DWELL));
+        let mut inf = self.engine.infer(&self.mesh, &self.index, &probe(&self.camera, self.viewport, pos), time);
+        // Shift, or Alt in the Line tool except on macOS, locks the inference while held (INF-010).
+        let held = mods.shift || mods.alt && !cfg!(target_os = "macos");
+        if held != self.lock_held {
+            if held {
+                self.engine.hold(&inf);
+            } else {
+                self.engine.release();
+            }
+            inf = self.engine.infer(&self.mesh, &self.index, &probe(&self.camera, self.viewport, pos), time);
+        }
+        self.lock_held = held;
+        // A click, or the release ending a drag, places a point (LINE-002).
+        let pressed = response.hovered() && ui.input(|i| i.pointer.primary_pressed());
+        if pressed || response.drag_stopped_by(PointerButton::Primary) && self.line.start.is_some() {
+            self.line_click(inf.point);
+            inf = self.engine.infer(&self.mesh, &self.index, &probe(&self.camera, self.viewport, pos), time);
+        }
+        self.draw_inference(ui.painter(), &inf, pos);
+        // The status bar is laid out before the viewport: show it the new length.
+        if self.inference.as_ref() != Some(&inf) {
+            ui.ctx().request_repaint();
+        }
+        self.inference = Some(inf);
+    }
+
+    /// The inference's lines, the segment being drawn, the marker and the tooltip (INF-012).
+    fn draw_inference(&self, painter: &egui::Painter, inf: &Inference, cursor: Pos2) {
+        let width = if inf.locked { 3.0 } else { 1.5 };
+        for g in &inf.guides {
+            let (Some(a), Some(b)) = (self.to_screen(g.from), self.to_screen(g.to)) else { continue };
+            let stroke = Stroke::new(width, shown_as(g.kind).1);
+            if matches!(g.kind, Kind::FromPoint(_)) {
+                painter.extend(egui::Shape::dashed_line(&[a, b], stroke, 4.0, 4.0));
+            } else {
+                painter.line_segment([a, b], stroke);
+            }
+        }
+        if let Some(s) = self.line.start
+            && let (Some(a), Some(b)) = (self.to_screen(s), self.to_screen(inf.point))
+        {
+            painter.line_segment([a, b], Stroke::new(width, segment_colour(s, inf)));
+        }
+        let Some(p) = self.to_screen(inf.point) else { return };
+        let (marker, colour) = shown_as(inf.kind);
+        let outline = Stroke::new(1.0, Color32::BLACK);
+        match marker {
+            Some(Marker::Dot) => {
+                painter.circle(p, 5.0, colour, outline);
+            }
+            Some(Marker::Cross) => {
+                for d in [Vec2::new(5.0, 5.0), Vec2::new(5.0, -5.0)] {
+                    painter.line_segment([p - d, p + d], Stroke::new(2.0, colour));
+                }
+            }
+            Some(Marker::Square) => {
+                let square = Rect::from_center_size(p, Vec2::splat(9.0));
+                painter.rect(square, 0.0, colour, outline, egui::StrokeKind::Middle);
+            }
+            Some(Marker::Diamond) => {
+                let corners = [(0.0, -6.0), (6.0, 0.0), (0.0, 6.0), (-6.0, 0.0)].map(|(x, y)| p + Vec2::new(x, y));
+                painter.add(egui::Shape::convex_polygon(corners.to_vec(), colour, outline));
+            }
+            None => {}
+        }
+        let tip = inf.kind.tooltip();
+        if !tip.is_empty() {
+            let galley = painter.layout_no_wrap(tip.to_owned(), egui::FontId::proportional(12.0), Color32::BLACK);
+            let mut at = cursor + Vec2::new(14.0, 16.0);
+            if at.x + galley.size().x + 4.0 > self.viewport.right() {
+                at.x = cursor.x - 14.0 - galley.size().x;
+            }
+            painter.rect_filled(Rect::from_min_size(at, galley.size()).expand(3.0), 2.0, Color32::from_rgb(255, 255, 225));
+            painter.galley(at, galley, Color32::BLACK);
         }
     }
 
@@ -461,6 +738,38 @@ mod tests {
             let mut h = Harness::new();
             h.app.camera.set_view(StandardView::Front);
             h
+        }
+    }
+
+    impl Harness {
+        /// Clicks at the model point `p`.
+        fn click_at(&mut self, p: DVec3) {
+            let pos = self.app.to_screen(p).expect("in view");
+            self.frame(vec![Event::PointerMoved(pos)]);
+            self.button(PointerButton::Primary, pos, true);
+            self.button(PointerButton::Primary, pos, false);
+        }
+
+        fn hover(&mut self, p: DVec3) {
+            let pos = self.app.to_screen(p).expect("in view");
+            self.frame(vec![Event::PointerMoved(pos)]);
+        }
+
+        fn type_text(&mut self, text: &str) {
+            for c in text.chars() {
+                let key = Key::from_name(&c.to_uppercase().to_string());
+                let mut events: Vec<Event> = key
+                    .map(|key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE })
+                    .into_iter()
+                    .collect();
+                events.push(Event::Text(c.to_string()));
+                self.frame(events);
+            }
+        }
+
+        fn line(&mut self) {
+            self.app.camera.set_view(StandardView::Top);
+            self.key(Key::L, Modifiers::NONE);
         }
     }
 
@@ -641,5 +950,217 @@ mod tests {
         assert_eq!(h.app.camera, top);
         h.app.run(Action::Previous);
         assert_eq!(h.app.camera, start);
+    }
+
+    fn edges(m: &Mesh) -> Vec<(DVec3, DVec3)> {
+        m.edges().iter().map(|e| (m.pos(e.ends[0]), m.pos(e.ends[1]))).collect()
+    }
+
+    // LINE-001
+    #[test]
+    fn line_001_l_starts_the_line_tool() {
+        let mut h = Harness::new();
+        h.key(Key::L, Modifiers::NONE);
+        assert_eq!(h.app.tool, Tool::Line);
+        assert_eq!(h.app.hint(), "Select start point.");
+        assert_eq!(find("Line").3, Some(Action::Tool(Tool::Line)));
+    }
+
+    // LINE-002, LINE-003
+    #[test]
+    fn line_002_clicks_draw_and_the_preview_leaves_the_model_alone() {
+        let mut h = Harness::new();
+        h.line();
+        h.click_at(DVec3::ZERO);
+        h.hover(DVec3::new(1000.0, 3.0, 0.0));
+        assert_eq!(h.app.mesh.edges().len(), 0);
+        assert_eq!(h.app.measurement().0, "Length");
+        assert!(h.app.measurement().1.ends_with("1000 mm"), "{:?}", h.app.measurement());
+        assert!(h.app.hint().starts_with("Select end point"));
+        h.click_at(DVec3::new(1000.0, 3.0, 0.0));
+        let (a, b) = edges(&h.app.mesh)[0];
+        assert!(a.length() < 1.0 && (b - a).y == 0.0 && (b.x - 1000.0).abs() < 1.0, "snapped to the red axis: {a} {b}");
+        // Pressing, dragging and releasing draws one segment.
+        let (a, b) = (h.app.to_screen(DVec3::new(0.0, 2000.0, 0.0)).unwrap(), h.app.to_screen(DVec3::new(800.0, 2600.0, 0.0)).unwrap());
+        h.key(Key::Escape, Modifiers::NONE);
+        h.drag(PointerButton::Primary, a, b);
+        assert_eq!(h.app.mesh.edges().len(), 2);
+        assert_eq!(h.app.line.start.map(|s| s.distance(DVec3::new(800.0, 2600.0, 0.0)) < 10.0), Some(true));
+    }
+
+    // LINE-004, MEAS-001
+    #[test]
+    fn line_004_typed_length_draws_exactly() {
+        let mut h = Harness::new();
+        h.line();
+        h.click_at(DVec3::ZERO);
+        h.hover(DVec3::new(500.0, 2.0, 0.0));
+        h.type_text("3m");
+        assert_eq!(h.app.tool, Tool::Line, "letters after a digit go to the box");
+        assert_eq!(h.app.measurement().1, "3m");
+        h.key(Key::Enter, Modifiers::NONE);
+        let (a, b) = edges(&h.app.mesh)[0];
+        assert!((a.distance(b) - 3000.0).abs() < 1e-9 && (b - a).y == 0.0, "{a} {b}");
+        h.type_text("25z");
+        h.key(Key::Backspace, Modifiers::NONE);
+        assert_eq!(h.app.tool, Tool::Line);
+        assert_eq!(h.app.measurement().1, "25");
+    }
+
+    // LINE-004
+    #[test]
+    fn line_004_typed_length_after_leaving_the_viewport_draws_a_new_edge() {
+        let mut h = Harness::new();
+        h.line();
+        h.click_at(DVec3::ZERO);
+        h.click_at(DVec3::new(1000.0, 3.0, 0.0));
+        h.hover(DVec3::new(1000.0, 800.0, 0.0));
+        h.frame(vec![Event::PointerMoved(pos2(300.0, 885.0))]);
+        h.type_text("500");
+        h.key(Key::Enter, Modifiers::NONE);
+        let lengths: Vec<f64> = edges(&h.app.mesh).iter().map(|(a, b)| (a.distance(*b) * 1e6).round() / 1e6).collect();
+        assert_eq!(lengths.len(), 2, "{lengths:?}");
+        assert_eq!(lengths[1], 500.0);
+    }
+
+    // MEAS-003
+    #[test]
+    fn meas_003_a_malformed_value_shows_red_and_changes_nothing() {
+        let mut h = Harness::new();
+        h.line();
+        h.click_at(DVec3::ZERO);
+        h.hover(DVec3::new(500.0, 2.0, 0.0));
+        h.type_text("12x");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert!(h.app.typed_bad && h.app.mesh.edges().is_empty());
+        assert_eq!(h.app.measurement().1, "12x");
+        h.type_text("4");
+        assert!(!h.app.typed_bad);
+        assert_eq!(h.app.measurement().1, "4");
+    }
+
+    // LINE-005, MESH-005
+    #[test]
+    fn line_005_closing_a_rectangle_makes_a_face() {
+        let mut h = Harness::new();
+        h.line();
+        for p in [(0.0, 0.0), (1000.0, 0.0), (1000.0, 800.0), (0.0, 800.0), (0.0, 0.0)] {
+            h.click_at(DVec3::new(p.0, p.1, 0.0));
+        }
+        assert_eq!(h.app.mesh.faces().len(), 1);
+        assert_eq!(h.app.line.start, None);
+        assert_eq!(h.app.mesh_version, 4);
+    }
+
+    // LINE-003
+    #[test]
+    fn line_003_segment_takes_the_colour_of_its_inference() {
+        let mut h = Harness::new();
+        h.line();
+        h.click_at(DVec3::ZERO);
+        h.hover(DVec3::new(800.0, 5.0, 0.0));
+        let start = h.app.line.start.unwrap();
+        assert_eq!(segment_colour(start, h.app.inference.as_ref().unwrap()), RED_AXIS);
+        h.hover(DVec3::new(800.0, 600.0, 0.0));
+        assert_eq!(segment_colour(start, h.app.inference.as_ref().unwrap()), Color32::BLACK);
+    }
+
+    // INF-010
+    #[test]
+    #[cfg_attr(target_os = "macos", ignore = "Option does not lock on macOS")]
+    fn inf_010_alt_locks_in_the_line_tool() {
+        let mut h = Harness::new();
+        h.line();
+        h.click_at(DVec3::ZERO);
+        h.hover(DVec3::new(800.0, 5.0, 0.0));
+        h.modifiers = Modifiers::ALT;
+        h.hover(DVec3::new(800.0, 5.0, 0.0));
+        h.hover(DVec3::new(600.0, 900.0, 0.0));
+        let inf = h.app.inference.clone().unwrap();
+        assert!(inf.locked && inf.kind == Kind::Axis(0), "{inf:?}");
+        h.modifiers = Modifiers::NONE;
+        h.hover(DVec3::new(600.0, 900.0, 0.0));
+        assert!(!h.app.inference.clone().unwrap().locked);
+    }
+
+    // INF-011
+    #[test]
+    fn inf_011_arrow_keys_lock_axes_in_the_line_tool() {
+        let mut h = Harness::new();
+        h.line();
+        h.click_at(DVec3::ZERO);
+        h.key(Key::ArrowLeft, Modifiers::NONE);
+        h.hover(DVec3::new(700.0, 900.0, 0.0));
+        let inf = h.app.inference.clone().unwrap();
+        assert!(inf.locked && inf.kind == Kind::Axis(1));
+        assert!(inf.point.x.abs() < 1e-6);
+    }
+
+    // INF-012
+    #[test]
+    fn inf_012_inferences_show_as_modeler_ux_says() {
+        let (green, cyan, black, red, blue, magenta) = (
+            Color32::from_rgb(0, 170, 0),
+            Color32::from_rgb(0, 200, 210),
+            Color32::BLACK,
+            Color32::from_rgb(220, 0, 0),
+            Color32::from_rgb(0, 0, 220),
+            MAGENTA,
+        );
+        let table = [
+            (Kind::Endpoint, Some(Marker::Dot), green),
+            (Kind::Midpoint, Some(Marker::Dot), cyan),
+            (Kind::Intersection, Some(Marker::Cross), black),
+            (Kind::OnEdge, Some(Marker::Square), red),
+            (Kind::OnFace, Some(Marker::Diamond), blue),
+            (Kind::Axis(0), None, RED_AXIS),
+            (Kind::Axis(1), None, GREEN_AXIS),
+            (Kind::Axis(2), None, BLUE_AXIS),
+            (Kind::Parallel, None, magenta),
+            (Kind::Perpendicular, None, magenta),
+            (Kind::FromPoint(0), None, RED_AXIS),
+            (Kind::FromPoint(2), None, BLUE_AXIS),
+        ];
+        for (kind, marker, colour) in table {
+            assert_eq!(shown_as(kind), (marker, colour), "{kind:?}");
+        }
+    }
+
+    // NAV-003, NAV-004, NAV-005, NAV-016
+    #[test]
+    fn navigation_pivots_on_the_geometry_under_the_cursor() {
+        let mut h = Harness::new();
+        let p = [(-2000.0, -2000.0), (2000.0, -2000.0), (2000.0, 2000.0), (-2000.0, 2000.0)].map(|(x, y)| DVec3::new(x, y, 1500.0));
+        for i in 0..4 {
+            h.app.mesh.add_edge(p[i], p[(i + 1) % 4]);
+        }
+        h.app.mesh_changed();
+        let at = h.centre() + vec2(60.0, 40.0);
+        let under = h.app.point_under(at);
+        assert!((under.z - 1500.0).abs() < 1e-6, "the face, not the ground: {under}");
+        let wheel = Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, 1.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        };
+        h.frame(vec![Event::PointerMoved(at), wheel]);
+        assert!(close(h.app.camera.project(under, h.app.aspect()), h.app.ndc(at)));
+        for _ in 0..2 {
+            h.button(PointerButton::Middle, at, true);
+            h.button(PointerButton::Middle, at, false);
+        }
+        assert!(h.app.camera.target.distance(under) < 1e-6, "recentred on the face");
+    }
+
+    // NAV-008
+    #[test]
+    fn zoom_extents_frames_the_geometry() {
+        let mut h = Harness::new();
+        h.app.mesh.add_edge(DVec3::new(1e5, 0.0, 0.0), DVec3::new(1.2e5, 3e4, 9000.0));
+        h.app.mesh_changed();
+        h.key(Key::Z, Modifiers::SHIFT);
+        assert!(h.app.camera.target.distance(DVec3::new(1.1e5, 1.5e4, 4500.0)) < 1e-6);
     }
 }

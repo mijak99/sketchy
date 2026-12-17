@@ -1,4 +1,4 @@
-// Viewport background (sky, horizon, ground) and axes. Positions are relative to the eye.
+// Viewport background (sky, horizon, ground), model faces and edges, and axes. Positions are relative to the eye.
 
 struct Uniforms {
     view_proj: mat4x4<f32>,
@@ -10,6 +10,8 @@ struct Uniforms {
     up: vec4<f32>,
     // x: eye height above the ground; y: 1 in perspective, 0 in parallel.
     eye: vec4<f32>,
+    // xyz: the model's origin relative to the eye.
+    model: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -66,4 +68,45 @@ fn axis_fs(in: AxisOut) -> @location(0) vec4<f32> {
         discard;
     }
     return vec4<f32>(linear(in.color), 1.0);
+}
+
+struct FaceOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    // Position relative to the eye.
+    @location(1) rel: vec3<f32>,
+}
+
+@vertex
+fn face_vs(@location(0) p: vec3<f32>, @location(1) normal: vec3<f32>) -> FaceOut {
+    let rel = u.model.xyz + p;
+    return FaceOut(u.view_proj * vec4<f32>(rel, 1.0), normal, rel);
+}
+
+@fragment
+fn face_fs(in: FaceOut) -> @location(0) vec4<f32> {
+    // Front faces are light, back faces blue-grey, so reversed faces stand out.
+    var to_eye = -in.rel;
+    if u.eye.y < 0.5 {
+        to_eye = -u.forward.xyz;
+    }
+    var n = in.normal;
+    var colour = vec3<f32>(0.93, 0.92, 0.88);
+    if dot(n, to_eye) < 0.0 {
+        n = -n;
+        colour = vec3<f32>(0.55, 0.60, 0.72);
+    }
+    let light = normalize(vec3<f32>(0.3, -0.5, 0.8));
+    let shade = 0.7 + 0.3 * abs(dot(n, light));
+    return vec4<f32>(linear(colour * shade), 1.0);
+}
+
+@vertex
+fn edge_vs(@location(0) p: vec3<f32>, @location(1) unused: vec3<f32>) -> @builtin(position) vec4<f32> {
+    return u.view_proj * vec4<f32>(u.model.xyz + p, 1.0);
+}
+
+@fragment
+fn edge_fs() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
 }

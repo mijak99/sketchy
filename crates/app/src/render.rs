@@ -1,7 +1,9 @@
-//! Draws one frame: the 3D viewport (background and axes), then egui on top.
+//! Draws one frame: the 3D viewport (background, model and axes), then egui on top.
 
 use egui_wgpu::wgpu;
+use glam::DVec3;
 use sketchy_core::camera::Camera;
+use sketchy_core::mesh::{FaceId, Mesh};
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Half length of each axis line, in mm.
@@ -14,7 +16,18 @@ pub struct Renderer {
     uniforms: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     axis_vertices: wgpu::Buffer,
+    faces: wgpu::RenderPipeline,
+    edges: wgpu::RenderPipeline,
+    model: Option<Model>,
     depth: Option<(wgpu::TextureView, [u32; 2])>,
+}
+
+/// The mesh on the GPU: triangles and edge lines, relative to `origin`.
+struct Model {
+    version: u64,
+    origin: DVec3,
+    faces: Option<(wgpu::Buffer, u32)>,
+    edges: Option<(wgpu::Buffer, u32)>,
 }
 
 /// One frame's input: the egui output and the camera for the viewport.
@@ -24,6 +37,49 @@ pub struct Frame<'a> {
     pub viewport: egui::Rect,
     pub camera: &'a Camera,
     pub show_axes: bool,
+    pub mesh: &'a Mesh,
+    /// Changes whenever `mesh` does.
+    pub mesh_version: u64,
+}
+
+/// The mesh as vertex data relative to its bounding box's centre: triangles of position and
+/// face normal, and edge lines of position and zero.
+fn mesh_vertices(mesh: &Mesh) -> (DVec3, Vec<f32>, Vec<f32>) {
+    let origin = mesh.bounds().map_or(DVec3::ZERO, |(lo, hi)| (lo + hi) / 2.0);
+    let rel = |v| (mesh.pos(v) - origin).as_vec3().to_array();
+    let mut faces = Vec::new();
+    for (i, f) in mesh.faces().iter().enumerate() {
+        for tri in mesh.triangles(FaceId(i)) {
+            for v in tri {
+                faces.extend(rel(v));
+                faces.extend(f.normal.as_vec3().to_array());
+            }
+        }
+    }
+    let mut edges = Vec::new();
+    for e in mesh.edges() {
+        for v in e.ends {
+            edges.extend(rel(v));
+            edges.extend([0.0; 3]);
+        }
+    }
+    (origin, faces, edges)
+}
+
+fn vertex_buffer(device: &wgpu::Device, label: &str, data: &[f32]) -> Option<(wgpu::Buffer, u32)> {
+    if data.is_empty() {
+        return None;
+    }
+    let bytes = as_bytes(data);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: bytes.len() as u64,
+        usage: wgpu::BufferUsages::VERTEX,
+        mapped_at_creation: true,
+    });
+    buffer.slice(..).get_mapped_range_mut().expect("mapped at creation").copy_from_slice(&bytes);
+    buffer.unmap();
+    Some((buffer, (data.len() / 6) as u32))
 }
 
 fn axis_vertices() -> Vec<f32> {
@@ -67,7 +123,7 @@ impl Renderer {
         });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 4 * (16 + 5 * 4),
+            size: 4 * (16 + 6 * 4),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -103,7 +159,12 @@ impl Renderer {
                     depth_write_enabled: Some(entry != "bg"),
                     depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
                     stencil: Default::default(),
-                    bias: Default::default(),
+                    // Faces sit behind their edges: reverse Z, so nearer is larger.
+                    bias: if entry == "face" {
+                        wgpu::DepthBiasState { constant: -2, slope_scale: -1.5, clamp: 0.0 }
+                    } else {
+                        Default::default()
+                    },
                 }),
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
@@ -117,28 +178,15 @@ impl Renderer {
             })
         };
         let background = pipeline("bg", wgpu::PrimitiveTopology::TriangleList, &[]);
-        let axes = pipeline(
-            "axis",
-            wgpu::PrimitiveTopology::LineList,
-            &[Some(wgpu::VertexBufferLayout {
-                array_stride: 24,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
-            })],
-        );
-        let data = as_bytes(&axis_vertices());
-        let axis_vertices = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("axes"),
-            size: data.len() as u64,
-            usage: wgpu::BufferUsages::VERTEX,
-            mapped_at_creation: true,
-        });
-        axis_vertices
-            .slice(..)
-            .get_mapped_range_mut()
-            .expect("mapped at creation")
-            .copy_from_slice(&data);
-        axis_vertices.unmap();
+        let layout = [Some(wgpu::VertexBufferLayout {
+            array_stride: 24,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+        })];
+        let axes = pipeline("axis", wgpu::PrimitiveTopology::LineList, &layout);
+        let faces = pipeline("face", wgpu::PrimitiveTopology::TriangleList, &layout);
+        let edges = pipeline("edge", wgpu::PrimitiveTopology::LineList, &layout);
+        let (axis_vertices, _) = vertex_buffer(device, "axes", &axis_vertices()).expect("axes have vertices");
         let egui = egui_wgpu::Renderer::new(
             device,
             format,
@@ -154,11 +202,14 @@ impl Renderer {
             uniforms,
             bind_group,
             axis_vertices,
+            faces,
+            edges,
+            model: None,
             depth: None,
         }
     }
 
-    fn write_uniforms(&self, queue: &wgpu::Queue, camera: &Camera, aspect: f64) {
+    fn write_uniforms(&self, queue: &wgpu::Queue, camera: &Camera, aspect: f64, model_origin: DVec3) {
         let f = camera.forward();
         let half_h = if camera.perspective {
             (camera.fov_deg.to_radians() / 2.0).tan()
@@ -176,6 +227,8 @@ impl Renderer {
         u.extend([up.x as f32, up.y as f32, up.z as f32, 0.0]);
         let persp = if camera.perspective { 1.0 } else { 0.0 };
         u.extend([camera.eye.z as f32, persp, 0.0, 0.0]);
+        let m = (model_origin - camera.eye).as_vec3();
+        u.extend([m.x, m.y, m.z, 0.0]);
         queue.write_buffer(&self.uniforms, 0, &as_bytes(&u));
     }
 
@@ -208,7 +261,17 @@ impl Renderer {
         let ppp = frame.pixels_per_point;
         let vp = frame.viewport;
         let aspect = (vp.width() / vp.height()) as f64;
-        self.write_uniforms(queue, frame.camera, aspect);
+        if self.model.as_ref().map(|m| m.version) != Some(frame.mesh_version) {
+            let (origin, faces, edges) = mesh_vertices(frame.mesh);
+            self.model = Some(Model {
+                version: frame.mesh_version,
+                origin,
+                faces: vertex_buffer(device, "faces", &faces),
+                edges: vertex_buffer(device, "edges", &edges),
+            });
+        }
+        let model = self.model.as_ref().expect("built above");
+        self.write_uniforms(queue, frame.camera, aspect, model.origin);
 
         for (id, deltas) in output.textures_delta.set.drain() {
             for delta in &deltas {
@@ -254,6 +317,13 @@ impl Renderer {
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_pipeline(&self.background);
             pass.draw(0..3, 0..1);
+            for (pipeline, buffer) in [(&self.faces, &model.faces), (&self.edges, &model.edges)] {
+                if let Some((buffer, count)) = buffer {
+                    pass.set_pipeline(pipeline);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..*count, 0..1);
+                }
+            }
             if frame.show_axes {
                 pass.set_pipeline(&self.axes);
                 pass.set_vertex_buffer(0, self.axis_vertices.slice(..));
@@ -290,6 +360,34 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // NAV-015
+    #[test]
+    fn nav_015_model_draws_faces_as_triangles_and_edges_as_lines() {
+        let mut m = Mesh::new();
+        let square = |m: &mut Mesh, a: f64, b: f64| {
+            let p = [(a, a), (b, a), (b, b), (a, b)].map(|(x, y)| DVec3::new(x, y, 500.0));
+            for i in 0..4 {
+                m.add_edge(p[i], p[(i + 1) % 4]);
+            }
+        };
+        square(&mut m, 0.0, 1000.0);
+        square(&mut m, 400.0, 600.0);
+        let (origin, faces, edges) = mesh_vertices(&m);
+        assert_eq!(origin, DVec3::new(500.0, 500.0, 500.0));
+        // The face with a hole is 8 triangles, the face in the hole 2.
+        assert_eq!(faces.len() / 6, 3 * 10);
+        assert_eq!(edges.len() / 6, 2 * 8);
+        let area: f32 = faces
+            .chunks(18)
+            .map(|t| {
+                let p = |i: usize| glam::Vec3::from_slice(&t[i * 6..i * 6 + 3]);
+                let n = glam::Vec3::from_slice(&t[3..6]);
+                (p(1) - p(0)).cross(p(2) - p(0)).dot(n) / 2.0
+            })
+            .sum();
+        assert!((area - 1e6).abs() < 1.0, "triangles cover both faces, facing their normals: {area}");
+    }
 
     // NAV-001: each axis runs from the origin both ways in its colour; the shader dots the negative half.
     #[test]
