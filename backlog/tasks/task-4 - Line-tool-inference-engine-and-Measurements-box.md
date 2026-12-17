@@ -4,7 +4,7 @@ title: Line tool, inference engine and Measurements box
 status: To Do
 assignee: []
 created_date: '2026-12-17T22:35:00Z'
-updated_date: '2026-12-17T22:35:00Z'
+updated_date: '2026-12-17T22:56:00Z'
 labels:
   - feat
 dependencies:
@@ -24,6 +24,7 @@ Line tool on the mesh core, rendered; inference engine (points, axes, parallel/p
 - [ ] #2 Typed length draws exact lengths; unit suffixes
 - [ ] #3 Closing a loop makes a face
 - [ ] #4 Inference answers within one frame
+- [ ] #5 Zoom Extents frames the model's geometry, and pan, scroll zoom and recentre pivot on the geometry under the cursor (NAV-003, NAV-004, NAV-005, NAV-008)
 <!-- AC:END -->
 
 ## Definition of Done
