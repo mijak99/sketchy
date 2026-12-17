@@ -4,7 +4,7 @@ title: App shell and viewport navigation
 status: In Progress
 assignee: []
 created_date: '2026-12-17T22:35:00Z'
-updated_date: '2026-12-17T22:36:00Z'
+updated_date: '2026-12-17T22:43:00Z'
 labels:
   - feat
 dependencies: []
@@ -28,3 +28,15 @@ Cargo workspace; winit + wgpu + egui window with menu bar, toolbar column, tray 
 <!-- DOD:BEGIN -->
 - [ ] #1 devkit check passes
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Workspace crates/core (camera maths, headless tests) + crates/app (winit/egui-winit/egui-wgpu shell, wgpu background+axes renderer, egui panels, navigation input). --screenshot renders the same frame offscreen to PNG. Spec docs/specs/viewport-navigation.md NAV-001..014; architecture.md gains Code layout; modeler-ux.md notes toolbar button codes.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Spec: NAV-001..NAV-014
+<!-- SECTION:NOTES:END -->
