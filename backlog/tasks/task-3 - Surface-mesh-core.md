@@ -4,7 +4,7 @@ title: Surface mesh core
 status: In Progress
 assignee: []
 created_date: '2026-12-17T22:35:00Z'
-updated_date: '2026-12-17T23:06:00Z'
+updated_date: '2026-12-17T23:08:00Z'
 labels:
   - feat
 dependencies: []
@@ -29,3 +29,9 @@ Half-edge mesh of planar faces with holes (ADR 0002): add edge with splitting an
 <!-- DOD:BEGIN -->
 - [ ] #1 devkit check passes
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Spec docs/specs/surface-mesh.md (MESH-001..010). Design docs/design/surface-mesh.md, linked from architecture.md. crates/core/src/mesh.rs: Mesh with vertices/edges/faces (faces hold half-edge loops; edges list their faces), add_edge (snap, split at crossings/T-junctions/overlaps, per-plane face finding via exact angular traversal, hole assignment), check() run after every edit in debug builds. robust crate for orient2d (ADR 0001). Tests in crates/core/tests/mesh.rs. No UX impact.
+<!-- SECTION:PLAN:END -->
