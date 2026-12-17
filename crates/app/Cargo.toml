@@ -1,0 +1,17 @@
+[package]
+name = "sketchy-app"
+edition.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "sketchy"
+path = "src/main.rs"
+
+[dependencies]
+egui = { version = "0.38", features = ["default_fonts"] }
+egui-wgpu = "0.38"
+egui-winit = "0.38"
+glam = "0.34"
+png = "0.18"
+pollster = "1.0.3"
+sketchy-core = { path = "../core" }

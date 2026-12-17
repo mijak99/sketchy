@@ -1,0 +1,211 @@
+//! sketchy: the app shell. `sketchy --screenshot <file.png>` renders one frame
+//! offscreen and saves it instead of opening a window.
+
+mod render;
+mod ui;
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use egui_wgpu::wgpu;
+use egui_winit::winit;
+use render::{Frame, Renderer};
+use winit::application::ApplicationHandler;
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::window::{Window, WindowId};
+
+const TITLE: &str = "Untitled - sketchy";
+
+async fn device(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> (wgpu::Adapter, wgpu::Device, wgpu::Queue) {
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: surface,
+            ..Default::default()
+        })
+        .await
+        .expect("no graphics adapter");
+    let (device, queue) = adapter.request_device(&Default::default()).await.expect("no graphics device");
+    (adapter, device, queue)
+}
+
+struct Running {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    renderer: Renderer,
+    input: egui_winit::State,
+}
+
+#[derive(Default)]
+struct Shell {
+    app: ui::App,
+    ctx: egui::Context,
+    running: Option<Running>,
+    /// When egui next wants a frame.
+    repaint_at: Option<Instant>,
+}
+
+impl ApplicationHandler for Shell {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.running.is_some() {
+            return;
+        }
+        let attributes = Window::default_attributes()
+            .with_title(TITLE)
+            .with_inner_size(winit::dpi::LogicalSize::new(1400.0, 900.0));
+        let window = Arc::new(event_loop.create_window(attributes).expect("cannot open a window"));
+        let display = Box::new(event_loop.owned_display_handle());
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(display));
+        let surface = instance.create_surface(window.clone()).expect("cannot draw to the window");
+        let (adapter, device, queue) = pollster::block_on(device(&instance, Some(&surface)));
+        let size = window.inner_size();
+        let mut config = surface
+            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
+            .expect("window surface unsupported");
+        let caps = surface.get_capabilities(&adapter);
+        config.format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(config.format);
+        surface.configure(&device, &config);
+        let renderer = Renderer::new(&device, config.format);
+        let input = egui_winit::State::new(self.ctx.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, None);
+        self.running = Some(Running { window, surface, config, device, queue, renderer, input });
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        let Some(r) = self.running.as_mut() else { return };
+        let response = r.input.on_window_event(&r.window, &event);
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
+                r.config.width = size.width;
+                r.config.height = size.height;
+                r.surface.configure(&r.device, &r.config);
+                r.window.request_redraw();
+            }
+            WindowEvent::RedrawRequested => {
+                let texture = match r.surface.get_current_texture() {
+                    wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+                    wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                        r.surface.configure(&r.device, &r.config);
+                        r.window.request_redraw();
+                        return;
+                    }
+                    wgpu::CurrentSurfaceTexture::Timeout => {
+                        r.window.request_redraw();
+                        return;
+                    }
+                    // Hidden: the next window event redraws.
+                    _ => return,
+                };
+                let input = r.input.take_egui_input(&r.window);
+                let output = self.ctx.run_ui(input, |ui| self.app.ui(ui));
+                r.input.handle_platform_output(&r.window, output.platform_output.clone());
+                if output.viewport_output.values().any(|v| v.commands.contains(&egui::ViewportCommand::Close)) {
+                    event_loop.exit();
+                }
+                let delay = output.viewport_output.values().map(|v| v.repaint_delay).min();
+                self.repaint_at = delay.and_then(|d| Instant::now().checked_add(d));
+                let view = texture.texture.create_view(&Default::default());
+                let frame = Frame {
+                    size: [r.config.width, r.config.height],
+                    pixels_per_point: output.pixels_per_point,
+                    viewport: self.app.viewport,
+                    camera: &self.app.camera,
+                    show_axes: self.app.show_axes,
+                };
+                r.renderer.render(&r.device, &r.queue, &view, &self.ctx, output, &frame);
+                r.window.pre_present_notify();
+                r.queue.present(texture);
+            }
+            _ => {}
+        }
+        if response.repaint {
+            r.window.request_redraw();
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        match (self.repaint_at, &self.running) {
+            (Some(t), Some(r)) if t <= Instant::now() => {
+                self.repaint_at = None;
+                r.window.request_redraw();
+                event_loop.set_control_flow(ControlFlow::Wait);
+            }
+            (Some(t), _) => event_loop.set_control_flow(ControlFlow::WaitUntil(t)),
+            _ => event_loop.set_control_flow(ControlFlow::Wait),
+        }
+    }
+}
+
+/// Renders the default window at 1400 x 900 into a PNG.
+fn screenshot(path: &str) {
+    let (w, h) = (1400u32, 900u32);
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let (_, device, queue) = pollster::block_on(device(&instance, None));
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("screenshot"),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let mut renderer = Renderer::new(&device, format);
+    let ctx = egui::Context::default();
+    let mut app = ui::App::default();
+    let input = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))),
+        ..Default::default()
+    };
+    // The first pass sizes the panels; the second lays out with those sizes.
+    let mut first = ctx.run_ui(input(), |ui| app.ui(ui));
+    let mut output = ctx.run_ui(input(), |ui| app.ui(ui));
+    first.textures_delta.append(std::mem::take(&mut output.textures_delta));
+    output.textures_delta = std::mem::take(&mut first.textures_delta);
+    let frame = Frame { size: [w, h], pixels_per_point: 1.0, viewport: app.viewport, camera: &app.camera, show_axes: app.show_axes };
+    renderer.render(&device, &queue, &texture.create_view(&Default::default()), &ctx, output, &frame);
+
+    let row = (w * 4).div_ceil(256) * 256;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: (row * h) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
+        },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+    );
+    queue.submit([encoder.finish()]);
+    buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("cannot read the screenshot"));
+    device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU did not finish");
+    let data = buffer.slice(..).get_mapped_range().expect("screenshot buffer is mapped");
+    let pixels: Vec<u8> = data.chunks(row as usize).flat_map(|r| &r[..(w * 4) as usize]).copied().collect();
+    let file = std::io::BufWriter::new(std::fs::File::create(path).expect("cannot create the screenshot file"));
+    let mut png = png::Encoder::new(file, w, h);
+    png.set_color(png::ColorType::Rgba);
+    png.set_depth(png::BitDepth::Eight);
+    png.write_header().and_then(|mut w| w.write_image_data(&pixels)).expect("cannot write the screenshot");
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if let [_, flag, path] = args.as_slice()
+        && flag == "--screenshot"
+    {
+        return screenshot(path);
+    }
+    let event_loop = EventLoop::new().expect("no event loop");
+    event_loop.run_app(&mut Shell::default()).expect("event loop failed");
+}

@@ -27,6 +27,13 @@ flowchart LR
 - **Undo**: before a tool commits, the meshes it will touch are snapshotted; one tool commit is one undo step.
 - **File I/O**: the native document format, glTF import and export, DXF import and export.
 
+## Code layout
+
+A Cargo workspace with two crates:
+
+- **crates/core** (`sketchy-core`): the model, geometry ops and the camera. No window or GPU code, so everything in it is unit-tested headlessly.
+- **crates/app** (`sketchy-app`, binary `sketchy`): the app shell, renderer and tools. The UI runs on egui-winit and egui-wgpu directly rather than eframe, so the same frame renders into the window or, with `sketchy --screenshot <file.png>`, into an offscreen texture saved as a PNG.
+
 ## Data & state
 
 - Model coordinates are f64. The renderer sends f32 positions relative to each mesh's bounding-box centre and draws relative to the camera, so geometry far from the world origin, such as a georeferenced site plan, does not jitter.

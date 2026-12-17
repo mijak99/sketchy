@@ -1,0 +1,310 @@
+//! Draws one frame: the 3D viewport (background and axes), then egui on top.
+
+use egui_wgpu::wgpu;
+use sketchy_core::camera::Camera;
+
+const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Half length of each axis line, in mm.
+const AXIS_LENGTH: f32 = 1e7;
+
+pub struct Renderer {
+    egui: egui_wgpu::Renderer,
+    background: wgpu::RenderPipeline,
+    axes: wgpu::RenderPipeline,
+    uniforms: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    axis_vertices: wgpu::Buffer,
+    depth: Option<(wgpu::TextureView, [u32; 2])>,
+}
+
+/// One frame's input: the egui output and the camera for the viewport.
+pub struct Frame<'a> {
+    pub size: [u32; 2],
+    pub pixels_per_point: f32,
+    pub viewport: egui::Rect,
+    pub camera: &'a Camera,
+    pub show_axes: bool,
+}
+
+fn axis_vertices() -> Vec<f32> {
+    let colors = [[0.85, 0.1, 0.1], [0.1, 0.6, 0.1], [0.1, 0.1, 0.85]];
+    let mut v = Vec::new();
+    for (i, c) in colors.iter().enumerate() {
+        for end in [AXIS_LENGTH, -AXIS_LENGTH] {
+            for t in [0.0, end] {
+                let mut p = [0.0; 3];
+                p[i] = t;
+                v.extend(p);
+                v.extend(c);
+            }
+        }
+    }
+    v
+}
+
+fn as_bytes(v: &[f32]) -> Vec<u8> {
+    v.iter().flat_map(|f| f.to_le_bytes()).collect()
+}
+
+impl Renderer {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("scene"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("scene.wgsl").into()),
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 4 * (16 + 5 * 4),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniforms.as_entire_binding(),
+            }],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = |entry: &str, topology, buffers: &[Option<wgpu::VertexBufferLayout>]| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(&format!("{entry}_vs")),
+                    compilation_options: Default::default(),
+                    buffers,
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(entry != "bg"),
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(&format!("{entry}_fs")),
+                    compilation_options: Default::default(),
+                    targets: &[Some(format.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let background = pipeline("bg", wgpu::PrimitiveTopology::TriangleList, &[]);
+        let axes = pipeline(
+            "axis",
+            wgpu::PrimitiveTopology::LineList,
+            &[Some(wgpu::VertexBufferLayout {
+                array_stride: 24,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+            })],
+        );
+        let data = as_bytes(&axis_vertices());
+        let axis_vertices = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("axes"),
+            size: data.len() as u64,
+            usage: wgpu::BufferUsages::VERTEX,
+            mapped_at_creation: true,
+        });
+        axis_vertices
+            .slice(..)
+            .get_mapped_range_mut()
+            .expect("mapped at creation")
+            .copy_from_slice(&data);
+        axis_vertices.unmap();
+        let egui = egui_wgpu::Renderer::new(
+            device,
+            format,
+            egui_wgpu::RendererOptions {
+                depth_stencil_format: None,
+                ..Default::default()
+            },
+        );
+        Self {
+            egui,
+            background,
+            axes,
+            uniforms,
+            bind_group,
+            axis_vertices,
+            depth: None,
+        }
+    }
+
+    fn write_uniforms(&self, queue: &wgpu::Queue, camera: &Camera, aspect: f64) {
+        let f = camera.forward();
+        let half_h = if camera.perspective {
+            (camera.fov_deg.to_radians() / 2.0).tan()
+        } else {
+            camera.view_height(0.0) / 2.0
+        };
+        let r = camera.right() * half_h * aspect;
+        let up = camera.up * half_h;
+        let o = -camera.eye;
+        let mut u: Vec<f32> = camera.view_proj(aspect).as_mat4().to_cols_array().to_vec();
+        let dash = (camera.distance() / 100.0) as f32;
+        u.extend([o.x as f32, o.y as f32, o.z as f32, dash]);
+        u.extend([f.x as f32, f.y as f32, f.z as f32, 0.0]);
+        u.extend([r.x as f32, r.y as f32, r.z as f32, 0.0]);
+        u.extend([up.x as f32, up.y as f32, up.z as f32, 0.0]);
+        let persp = if camera.perspective { 1.0 } else { 0.0 };
+        u.extend([camera.eye.z as f32, persp, 0.0, 0.0]);
+        queue.write_buffer(&self.uniforms, 0, &as_bytes(&u));
+    }
+
+    pub fn render(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: &wgpu::TextureView,
+        ctx: &egui::Context,
+        mut output: egui::FullOutput,
+        frame: &Frame,
+    ) {
+        if self.depth.as_ref().map(|d| d.1) != Some(frame.size) {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("depth"),
+                size: wgpu::Extent3d {
+                    width: frame.size[0],
+                    height: frame.size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            self.depth = Some((texture.create_view(&Default::default()), frame.size));
+        }
+        let ppp = frame.pixels_per_point;
+        let vp = frame.viewport;
+        let aspect = (vp.width() / vp.height()) as f64;
+        self.write_uniforms(queue, frame.camera, aspect);
+
+        for (id, deltas) in output.textures_delta.set.drain() {
+            for delta in &deltas {
+                self.egui.update_texture(device, queue, id, delta);
+            }
+        }
+        let jobs = ctx.tessellate(output.shapes, ppp);
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: frame.size,
+            pixels_per_point: ppp,
+        };
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let user_buffers = self.egui.update_buffers(device, queue, &mut encoder, &jobs, &screen);
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("viewport"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.depth.as_ref().expect("created above").0,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.0),
+                    store: wgpu::StoreOp::Discard,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        let px = vp * ppp;
+        if px.width() >= 1.0 && px.height() >= 1.0 {
+            // A quarter-pixel shift keeps lines through the view centre, such as an
+            // axis seen edge-on, off pixel boundaries where the rasteriser drops them.
+            pass.set_viewport(px.left() + 0.25, px.top() + 0.25, px.width(), px.height(), 0.0, 1.0);
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.set_pipeline(&self.background);
+            pass.draw(0..3, 0..1);
+            if frame.show_axes {
+                pass.set_pipeline(&self.axes);
+                pass.set_vertex_buffer(0, self.axis_vertices.slice(..));
+                pass.draw(0..12, 0..1);
+            }
+        }
+        drop(pass);
+
+        let mut pass = encoder
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("egui"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            })
+            .forget_lifetime();
+        self.egui.render(&mut pass, &jobs, &screen);
+        drop(pass);
+
+        queue.submit(user_buffers.into_iter().chain([encoder.finish()]));
+        for id in output.textures_delta.free.drain() {
+            self.egui.free_texture(&id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // NAV-001: each axis runs from the origin both ways in its colour; the shader dots the negative half.
+    #[test]
+    fn axes_run_both_ways_in_red_green_blue() {
+        let v = axis_vertices();
+        let lines: Vec<&[f32]> = v.chunks(12).collect();
+        assert_eq!(lines.len(), 6);
+        for (i, line) in lines.iter().enumerate() {
+            let (axis, sign) = (i / 2, if i % 2 == 0 { 1.0 } else { -1.0 });
+            let (start, end) = (&line[0..6], &line[6..12]);
+            assert_eq!(&start[0..3], &[0.0; 3]);
+            assert_eq!(end[axis], sign * AXIS_LENGTH);
+            let colour = &start[3..6];
+            let strongest = (0..3).max_by(|&a, &b| colour[a].total_cmp(&colour[b])).unwrap();
+            assert_eq!(strongest, axis, "X red, Y green, Z blue");
+        }
+    }
+}

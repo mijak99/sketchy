@@ -5,3 +5,4 @@ profile = "flow@1"
 name = "sketchy"
 path = "."
 tag = "v{version}"
+tests = ["crates/*/tests", "crates/*/src/**/*.rs"]
