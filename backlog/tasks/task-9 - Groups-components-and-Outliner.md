@@ -1,10 +1,10 @@
 ---
 id: TASK-9
 title: Groups, components and Outliner
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-17T22:35:00Z'
-updated_date: '2026-12-17T22:35:00Z'
+updated_date: '2026-12-18T03:32:00Z'
 labels:
   - feat
 dependencies:
