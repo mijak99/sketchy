@@ -289,11 +289,6 @@ impl ShapeTool {
         Some(Some(at))
     }
 
-    /// The mesh as it was before the last shape drawn.
-    pub fn before(&self) -> Option<&Mesh> {
-        self.last.as_ref().map(|l| &l.0)
-    }
-
     /// Esc: discards the shape in progress (SHAPE-011).
     pub fn escape(&mut self) {
         self.s.clicks.clear();

@@ -133,14 +133,14 @@ fn undo_002_undo_and_redo_restore_exact_meshes() {
     let after = m.clone();
     h.commit("Erase", before.clone());
     assert_eq!(h.names(), (Some("Erase"), None), "UNDO-003");
-    assert!(h.undo(&mut m));
+    assert!(h.undo(|s| std::mem::replace(&mut m, s)));
     assert_eq!(m, before);
-    assert!(!h.undo(&mut m));
-    assert!(h.redo(&mut m));
+    assert!(!h.undo(|s| std::mem::replace(&mut m, s)));
+    assert!(h.redo(|s| std::mem::replace(&mut m, s)));
     assert_eq!(m, after);
-    assert!(h.undo(&mut m));
+    assert!(h.undo(|s| std::mem::replace(&mut m, s)));
     h.commit("Line", m.clone());
-    assert!(!h.redo(&mut m), "a new step discards redo");
+    assert!(!h.redo(|s| std::mem::replace(&mut m, s)), "a new step discards redo");
 }
 
 #[test]
@@ -151,7 +151,7 @@ fn undo_004_keeps_the_last_hundred_steps() {
         m.add_edge(dvec3(0.0, i as f64 * 10.0, 0.0), dvec3(100.0, i as f64 * 10.0, 0.0));
         h.commit("Line", before);
     }
-    let steps = std::iter::from_fn(|| h.undo(&mut m).then_some(())).count();
+    let steps = std::iter::from_fn(|| h.undo(|s| std::mem::replace(&mut m, s)).then_some(())).count();
     assert_eq!(steps, 100);
     assert_eq!(m.edges().len(), 50);
 }

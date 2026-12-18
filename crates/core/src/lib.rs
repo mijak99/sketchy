@@ -4,6 +4,7 @@ pub mod bvh;
 pub mod camera;
 pub mod inference;
 pub mod mesh;
+pub mod model;
 pub mod pushpull;
 pub mod select;
 pub mod shapes;

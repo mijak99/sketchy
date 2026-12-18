@@ -119,8 +119,9 @@ impl ApplicationHandler for Shell {
                     viewport: self.app.viewport,
                     camera: &self.app.camera,
                     show_axes: self.app.show_axes,
-                    mesh: &self.app.mesh,
-                    mesh_version: self.app.mesh_version,
+                    model: &self.app.model,
+                    placements: &self.app.placements,
+                    context: &self.app.path,
                     selection: &self.app.selection,
                 };
                 r.renderer.render(&r.device, &r.queue, &view, &self.ctx, output, &frame);
@@ -186,8 +187,9 @@ fn screenshot(path: &str, app: &mut ui::App, frames: Vec<Vec<egui::Event>>) {
         viewport: app.viewport,
         camera: &app.camera,
         show_axes: app.show_axes,
-        mesh: &app.mesh,
-        mesh_version: app.mesh_version,
+        model: &app.model,
+        placements: &app.placements,
+        context: &app.path,
         selection: &app.selection,
     };
     renderer.render(&device, &queue, &texture.create_view(&Default::default()), &ctx, output, &frame);
@@ -261,7 +263,7 @@ mod tests {
         // One more frame, as the repaint the inference asks for.
         frames.push(vec![]);
         screenshot(OUT, &mut app, frames);
-        assert_eq!(app.mesh.faces().len(), 1);
+        assert_eq!(app.work.mesh.faces().len(), 1);
     }
 
     /// Two faces, one selected with its edges, a softened and a hidden edge, and a crossing box
@@ -276,25 +278,25 @@ mod tests {
         screenshot(OUT, &mut app, vec![]);
         let p = [(0.0, 0.0), (3000.0, 0.0), (3000.0, 2000.0), (0.0, 2000.0)].map(|(x, y)| dvec3(x, y, 0.0));
         for i in 0..4 {
-            app.mesh.add_edge(p[i], p[(i + 1) % 4]);
+            app.work.mesh.add_edge(p[i], p[(i + 1) % 4]);
         }
-        app.mesh.add_edge(dvec3(1500.0, 0.0, 0.0), dvec3(1500.0, 2000.0, 0.0));
+        app.work.mesh.add_edge(dvec3(1500.0, 0.0, 0.0), dvec3(1500.0, 2000.0, 0.0));
         // A wall on the right half's far side, its shared edge softened, and a hidden edge across the left half.
         for (a, b) in [((1500.0, 2000.0, 0.0), (1500.0, 2000.0, 1500.0)), ((1500.0, 2000.0, 1500.0), (3000.0, 2000.0, 1500.0)), ((3000.0, 2000.0, 1500.0), (3000.0, 2000.0, 0.0))] {
-            app.mesh.add_edge(dvec3(a.0, a.1, a.2), dvec3(b.0, b.1, b.2));
+            app.work.mesh.add_edge(dvec3(a.0, a.1, a.2), dvec3(b.0, b.1, b.2));
         }
-        app.mesh.add_edge(dvec3(0.0, 1000.0, 0.0), dvec3(1500.0, 1000.0, 0.0));
+        app.work.mesh.add_edge(dvec3(0.0, 1000.0, 0.0), dvec3(1500.0, 1000.0, 0.0));
         let find = |m: &sketchy_core::mesh::Mesh, a: glam::DVec3, b: glam::DVec3| {
             EdgeId(m.edges().iter().position(|e| e.ends.map(|v| m.pos(v)) == [a, b] || e.ends.map(|v| m.pos(v)) == [b, a]).unwrap())
         };
-        let soft = find(&app.mesh, dvec3(1500.0, 2000.0, 0.0), dvec3(3000.0, 2000.0, 0.0));
-        let hidden = find(&app.mesh, dvec3(0.0, 1000.0, 0.0), dvec3(1500.0, 1000.0, 0.0));
-        app.mesh.set_soft(soft, true);
-        app.mesh.set_hidden(hidden, true);
+        let soft = find(&app.work.mesh, dvec3(1500.0, 2000.0, 0.0), dvec3(3000.0, 2000.0, 0.0));
+        let hidden = find(&app.work.mesh, dvec3(0.0, 1000.0, 0.0), dvec3(1500.0, 1000.0, 0.0));
+        app.work.mesh.set_soft(soft, true);
+        app.work.mesh.set_hidden(hidden, true);
         app.mesh_changed();
-        assert_eq!(app.mesh.faces().len(), 4);
-        let left = (0..4).map(FaceId).find(|&f| app.mesh.faces()[f.0].outer.iter().all(|h| app.mesh.pos(h.from).x <= 1500.0 && app.mesh.pos(h.from).y <= 1000.0)).unwrap();
-        app.selection = with_neighbours(&app.mesh, Entity::Face(left)).into_iter().collect();
+        assert_eq!(app.work.mesh.faces().len(), 4);
+        let left = (0..4).map(FaceId).find(|&f| app.work.mesh.faces()[f.0].outer.iter().all(|h| app.work.mesh.pos(h.from).x <= 1500.0 && app.work.mesh.pos(h.from).y <= 1000.0)).unwrap();
+        app.selection = with_neighbours(&app.work.mesh, Entity::Face(left)).into_iter().collect();
         let (a, b) = (app.to_screen(dvec3(2800.0, 300.0, 0.0)).unwrap(), app.to_screen(dvec3(2000.0, 1200.0, 0.0)).unwrap());
         let press = egui::Event::PointerButton { pos: a, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE };
         let frames = vec![vec![Event::PointerMoved(a)], vec![press], vec![Event::PointerMoved(a.lerp(b, 0.5))], vec![Event::PointerMoved(b)]];
@@ -340,7 +342,7 @@ mod tests {
         frames.push(vec![Event::PointerMoved(app.to_screen(dvec3(1000.0, -1700.0, 0.0)).expect("in view"))]);
         frames.push(vec![]);
         screenshot(OUT, &mut app, frames);
-        assert_eq!(app.mesh.curves().len(), 3);
+        assert_eq!(app.work.mesh.curves().len(), 3);
     }
 
     /// A box pulled from a rectangle by a typed distance, a cylinder double-clicked up from a circle
@@ -392,7 +394,7 @@ mod tests {
         frames.push(vec![Event::PointerMoved(app.to_screen(dvec3(2600.0, 750.0, 500.0)).expect("in view"))]);
         frames.push(vec![]);
         screenshot(OUT, &mut app, frames);
-        assert!(app.mesh.edges().iter().any(|e| e.soft), "the cylinder's sides are smooth");
+        assert!(app.work.mesh.edges().iter().any(|e| e.soft), "the cylinder's sides are smooth");
     }
 
     /// A box being copied with Move, a box being rotated with its protractor, and a box with its
@@ -408,11 +410,11 @@ mod tests {
             let out = format!("{dir}{name}");
             let mut app = ui::App::default();
             let p = [(0.0, 0.0), (2000.0, 0.0), (2000.0, 1000.0), (0.0, 1000.0), (0.0, 0.0)];
-            app.mesh.add_polyline(&p.map(|(x, y)| dvec3(x, y, 0.0)), None);
-            app.mesh.push_pull(FaceId(0), 1000.0, false);
+            app.work.mesh.add_polyline(&p.map(|(x, y)| dvec3(x, y, 0.0)), None);
+            app.work.mesh.push_pull(FaceId(0), 1000.0, false);
             app.mesh_changed();
             screenshot(&out, &mut app, vec![]);
-            app.selection = sketchy_core::select::all(&app.mesh);
+            app.selection = sketchy_core::select::all(&app.work.mesh);
             let at = |p| app.to_screen(p).expect("in view");
             let press = |pos| [true, false].map(|pressed| vec![Event::PointerMoved(pos), Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]).to_vec();
             let mut frames = vec![key(tool, Modifiers::NONE)];
@@ -433,6 +435,49 @@ mod tests {
             }
             frames.push(vec![]);
             screenshot(&out, &mut app, frames);
+        }
+    }
+
+    /// A box component with a turned copy and a flat group beside them, the Outliner open: saves
+    /// target/groups.png with the group selected, and target/group-edit.png with the copy open for
+    /// editing and the rest faded, for a look against modeler-ux.md.
+    #[test]
+    #[ignore = "needs a GPU; writes target/groups.png and target/group-edit.png"]
+    fn groups_screenshots() {
+        use sketchy_core::mesh::FaceId;
+        use sketchy_core::select::{Entity, Selection, connected};
+        use sketchy_core::transform::Items;
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/");
+        for (name, edit) in [("groups.png", false), ("group-edit.png", true)] {
+            let out = format!("{dir}{name}");
+            let mut app = ui::App::default();
+            let p = [(0.0, 0.0), (2000.0, 0.0), (2000.0, 1000.0), (0.0, 1000.0), (0.0, 0.0)];
+            app.work.mesh.add_polyline(&p.map(|(x, y)| dvec3(x, y, 0.0)), None);
+            app.work.mesh.push_pull(FaceId(0), 1000.0, false);
+            let q = [(0.0, -2500.0), (1500.0, -2500.0), (1500.0, -1500.0), (0.0, -1500.0), (0.0, -2500.0)];
+            app.work.mesh.add_polyline(&q.map(|(x, y)| dvec3(x, y, 0.0)), None);
+            app.mesh_changed();
+            let m = &app.work.mesh;
+            let top = (0..m.faces().len()).find(|&f| m.faces()[f].outer.iter().all(|h| m.pos(h.from).z == 1000.0)).expect("the box's top");
+            app.selection = connected(m, Entity::Face(FaceId(top))).into_iter().collect();
+            app.make("Box".into(), false);
+            app.selection = sketchy_core::select::all(&app.work.mesh);
+            app.make("Group".into(), true);
+            let turned = glam::DAffine3::from_translation(dvec3(3500.0, 0.0, 0.0)) * glam::DAffine3::from_rotation_z(0.5);
+            app.work.transform(&Items { instances: vec![0], ..Default::default() }, &[turned], true, false).expect("instances never bend");
+            app.mesh_changed();
+            screenshot(&out, &mut app, vec![]);
+            app.run(ui::Action::ZoomExtents);
+            if edit {
+                app.enter(2);
+            } else {
+                app.selection = Selection::from([Entity::Instance(1)]);
+            }
+            // The Outliner's header, below Entity Info's lines.
+            let header = egui::pos2(1210.0, 176.0 + 17.0 * (app.entity_info().lines().count() - 1) as f32);
+            let frames = [true, false].map(|pressed| vec![Event::PointerMoved(header), Event::PointerButton { pos: header, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+            screenshot(&out, &mut app, frames.into_iter().chain([vec![], vec![]]).collect());
+            assert_eq!(app.outline().len(), 3);
         }
     }
 }

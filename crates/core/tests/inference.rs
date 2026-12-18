@@ -2,7 +2,7 @@
 
 use glam::{DVec3, dvec3};
 use sketchy_core::camera::{Camera, StandardView};
-use sketchy_core::inference::{Arrow, Engine, Inference, Kind, MeshIndex, Probe, pick};
+use sketchy_core::inference::{Arrow, Engine, Inference, Kind, MeshIndex, Placed, Probe, pick};
 use sketchy_core::mesh::Mesh;
 
 const ASPECT: f64 = 1.5;
@@ -20,7 +20,7 @@ fn probe(c: &Camera, at: DVec3) -> Probe<'_> {
 
 /// The inference with the cursor over model point `at`.
 fn infer_at(e: &mut Engine, m: &Mesh, c: &Camera, at: DVec3, time: f64) -> Inference {
-    e.infer(m, &MeshIndex::new(m), &probe(c, at), time)
+    e.infer(&[Placed::new(m, &MeshIndex::new(m))], &probe(c, at), time)
 }
 
 fn top(e: &mut Engine, m: &Mesh, at: DVec3) -> Inference {
@@ -199,7 +199,7 @@ fn inf_009_without_inference_the_ground_or_a_plane_facing_the_camera() {
     // Looking level, above the horizon: the plane through the reference point facing the camera.
     let c = camera(StandardView::Front);
     let mut e = from(dvec3(0.0, 3000.0, 1000.0));
-    let i = e.infer(&m, &MeshIndex::default(), &Probe { camera: &c, aspect: ASPECT, height_px: HEIGHT, ndc: glam::dvec2(0.3, 0.5) }, 0.0);
+    let i = e.infer(&[Placed::new(&m, &MeshIndex::default())], &Probe { camera: &c, aspect: ASPECT, height_px: HEIGHT, ndc: glam::dvec2(0.3, 0.5) }, 0.0);
     assert_eq!(i.kind, Kind::Free);
     assert!((i.point.y - 3000.0).abs() < 1e-6 && i.point.z > 0.0, "{}", i.point);
 }
@@ -331,7 +331,7 @@ fn inf_013_answers_within_a_frame_on_a_large_mesh() {
     for i in 0..n * n {
         let ndc = glam::dvec2((i % n) as f64 / n as f64 * 2.0 - 1.0, (i / n) as f64 / n as f64 * 2.0 - 1.0);
         let t = std::time::Instant::now();
-        e.infer(&m, &index, &Probe { camera: &c, aspect: ASPECT, height_px: HEIGHT, ndc }, i as f64 * 0.01);
+        e.infer(&[Placed::new(&m, &index)], &Probe { camera: &c, aspect: ASPECT, height_px: HEIGHT, ndc }, i as f64 * 0.01);
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         worst = worst.max(ms);
         total += ms;
@@ -355,7 +355,7 @@ fn nav_016_navigation_picks_faces_then_edges() {
     m.add_edge(dvec3(2000.0, 0.0, 200.0), dvec3(2000.0, 1000.0, 200.0));
     let c = camera(StandardView::Top);
     let index = MeshIndex::new(&m);
-    let at = |p| pick(&m, &index, &probe(&c, p));
+    let at = |p| pick(&[Placed::new(&m, &index)], &probe(&c, p));
     assert!(close(at(dvec3(300.0, 300.0, 500.0)).unwrap(), dvec3(300.0, 300.0, 500.0)));
     assert!((at(dvec3(2003.0, 400.0, 200.0)).unwrap().z - 200.0).abs() < 1e-9);
     assert_eq!(at(dvec3(3000.0, 400.0, 0.0)), None);

@@ -4,7 +4,7 @@ code: SEL
 ---
 # Selection
 
-Purpose: the user selects edges and faces with SketchUp's Select and Lasso tools and their modifier keys, so later commands and tools act on the selection.
+Purpose: the user selects edges, faces, groups and components with SketchUp's Select and Lasso tools and their modifier keys, so later commands and tools act on the selection. What is selected lies in the edit context; how groups and components are picked is in [groups-components.md](groups-components.md).
 
 ## Requirements
 
@@ -40,7 +40,7 @@ Dragging with the Lasso tool SHALL draw a freehand loop. A loop drawn clockwise 
 
 ### SEL-007: Select All and Select None
 Status: approved
-Ctrl+A and Edit > Select All SHALL select every edge that is not hidden and every face; Ctrl+T and Edit > Select None SHALL empty the selection.
+Ctrl+A and Edit > Select All SHALL select every edge that is not hidden, every face, and every group and component; Ctrl+T and Edit > Select None SHALL empty the selection.
 
 ### SEL-008: Showing the selection
 Status: approved
@@ -48,4 +48,9 @@ Selected edges SHALL be drawn in blue and selected faces SHALL be drawn with a b
 
 ### SEL-009: Selection after edits
 Status: approved
-An edit to the model, its undo or its redo SHALL empty the selection.
+A Move, Rotate or Scale SHALL keep selected what was selected, where it went, or, when it copied, the last copies made. Any other edit to the model, an undo or a redo SHALL empty the selection.
+
+#### Scenario: Moving a selected rectangle
+- GIVEN a rectangle with its face and edges selected
+- WHEN it is moved 2000 mm along the red axis
+- THEN the moved face and its four edges are selected

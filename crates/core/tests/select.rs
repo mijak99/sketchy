@@ -1,6 +1,6 @@
 //! What the Select and Lasso tools pick (docs/specs/selection.md).
 
-use glam::{DVec2, dvec3};
+use glam::{DAffine3, DVec2, dvec3};
 use sketchy_core::camera::{Camera, StandardView};
 use sketchy_core::mesh::{EdgeId, FaceId, Mesh};
 use sketchy_core::select::{Entity, all, connected, with_neighbours, within};
@@ -27,8 +27,8 @@ fn sel_004_window_and_crossing_boxes() {
     let aspect = 1.5;
     let corners = [(-100.0, -100.0), (500.0, -100.0), (500.0, 900.0), (-100.0, 900.0)];
     let poly: Vec<DVec2> = corners.iter().map(|&(x, y)| cam.project(dvec3(x, y, 0.0), aspect)).collect();
-    assert_eq!(within(&m, &cam, aspect, &poly, false), [edge_at_x(&m, 0.0)]);
-    let mut crossing = within(&m, &cam, aspect, &poly, true);
+    assert_eq!(within(&m, &DAffine3::IDENTITY, &cam, aspect, &poly, false), [edge_at_x(&m, 0.0)]);
+    let mut crossing = within(&m, &DAffine3::IDENTITY, &cam, aspect, &poly, true);
     crossing.sort();
     assert_eq!(crossing.len(), 4);
     assert!(crossing.contains(&Entity::Face(FaceId(0))) && !crossing.contains(&edge_at_x(&m, 1000.0)));
@@ -37,12 +37,12 @@ fn sel_004_window_and_crossing_boxes() {
         .iter()
         .map(|&(x, y)| cam.project(dvec3(x, y, 0.0), aspect))
         .collect();
-    assert_eq!(within(&m, &cam, aspect, &small, true), [Entity::Face(FaceId(0))]);
-    assert!(within(&m, &cam, aspect, &small, false).is_empty());
+    assert_eq!(within(&m, &DAffine3::IDENTITY, &cam, aspect, &small, true), [Entity::Face(FaceId(0))]);
+    assert!(within(&m, &DAffine3::IDENTITY, &cam, aspect, &small, false).is_empty());
     // Hidden edges are never picked.
     let Entity::Edge(left) = edge_at_x(&m, 0.0) else { unreachable!() };
     m.set_hidden(left, true);
-    assert!(within(&m, &cam, aspect, &poly, false).is_empty());
+    assert!(within(&m, &DAffine3::IDENTITY, &cam, aspect, &poly, false).is_empty());
 }
 
 #[test]
@@ -52,8 +52,8 @@ fn sel_004_crossing_clips_edges_behind_the_eye() {
     let behind = cam.eye - cam.forward() * 1000.0;
     m.add_edge(behind, cam.target);
     let whole: Vec<DVec2> = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| DVec2::new(x, y)).to_vec();
-    assert_eq!(within(&m, &cam, 1.5, &whole, true).len(), 1);
-    assert!(within(&m, &cam, 1.5, &whole, false).is_empty());
+    assert_eq!(within(&m, &DAffine3::IDENTITY, &cam, 1.5, &whole, true).len(), 1);
+    assert!(within(&m, &DAffine3::IDENTITY, &cam, 1.5, &whole, false).is_empty());
 }
 
 #[test]

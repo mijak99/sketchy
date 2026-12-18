@@ -10,8 +10,25 @@ struct Uniforms {
     up: vec4<f32>,
     // x: eye height above the ground; y: 1 in perspective, 0 in parallel.
     eye: vec4<f32>,
-    // xyz: the model's origin relative to the eye.
-    model: vec4<f32>,
+}
+
+// One drawing of a mesh: the columns of its transform's matrix, where its origin lies relative
+// to the eye, and 1 when it fades because it lies outside the group being edited.
+struct Instance {
+    @location(2) c0: vec3<f32>,
+    @location(3) c1: vec3<f32>,
+    @location(4) c2: vec3<f32>,
+    @location(5) origin: vec3<f32>,
+    @location(6) fade: f32,
+}
+
+fn place(i: Instance, p: vec3<f32>) -> vec3<f32> {
+    return i.c0 * p.x + i.c1 * p.y + i.c2 * p.z + i.origin;
+}
+
+// Faded colours lie closer to white.
+fn faded(c: vec3<f32>, fade: f32) -> vec3<f32> {
+    return mix(c, vec3<f32>(1.0), fade * 0.6);
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -75,12 +92,16 @@ struct FaceOut {
     @location(0) normal: vec3<f32>,
     // Position relative to the eye.
     @location(1) rel: vec3<f32>,
+    @location(2) fade: f32,
 }
 
 @vertex
-fn face_vs(@location(0) p: vec3<f32>, @location(1) normal: vec3<f32>) -> FaceOut {
-    let rel = u.model.xyz + p;
-    return FaceOut(u.view_proj * vec4<f32>(rel, 1.0), normal, rel);
+fn face_vs(@location(0) p: vec3<f32>, @location(1) normal: vec3<f32>, i: Instance) -> FaceOut {
+    let rel = place(i, p);
+    // The cofactor matrix carries normals; a mirror keeps each face's front.
+    let n = cross(i.c1, i.c2) * normal.x + cross(i.c2, i.c0) * normal.y + cross(i.c0, i.c1) * normal.z;
+    let det = dot(i.c0, cross(i.c1, i.c2));
+    return FaceOut(u.view_proj * vec4<f32>(rel, 1.0), normalize(n * sign(det)), rel, i.fade);
 }
 
 // Selected faces, drawn over the model, show a stipple of blue dots.
@@ -108,20 +129,21 @@ fn face_fs(in: FaceOut) -> @location(0) vec4<f32> {
     }
     let light = normalize(vec3<f32>(0.3, -0.5, 0.8));
     let shade = 0.7 + 0.3 * abs(dot(n, light));
-    return vec4<f32>(linear(colour * shade), 1.0);
+    return vec4<f32>(faded(linear(colour * shade), in.fade), 1.0);
 }
 
 struct EdgeOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) color: vec3<f32>,
+    @location(1) fade: f32,
 }
 
 @vertex
-fn edge_vs(@location(0) p: vec3<f32>, @location(1) color: vec3<f32>) -> EdgeOut {
-    return EdgeOut(u.view_proj * vec4<f32>(u.model.xyz + p, 1.0), color);
+fn edge_vs(@location(0) p: vec3<f32>, @location(1) color: vec3<f32>, i: Instance) -> EdgeOut {
+    return EdgeOut(u.view_proj * vec4<f32>(place(i, p), 1.0), color, i.fade);
 }
 
 @fragment
 fn edge_fs(in: EdgeOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(linear(in.color), 1.0);
+    return vec4<f32>(faded(linear(in.color), in.fade), 1.0);
 }

@@ -3,8 +3,11 @@
 use egui::{Color32, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
 use glam::{DAffine3, DVec2, DVec3};
 use sketchy_core::camera::{Camera, StandardView};
-use sketchy_core::inference::{Arrow, DWELL, Engine, Inference, Kind, MeshIndex, Probe, RADIUS_PX, pick, pick_entity, screen_nearest};
-use sketchy_core::mesh::{Edge, EdgeId, Mesh, TOLERANCE, VertexId};
+use std::collections::HashMap;
+
+use sketchy_core::inference::{Arrow, DWELL, Engine, Inference, Kind, MeshIndex, Placed, Probe, RADIUS_PX, pick, pick_entity, screen_nearest};
+use sketchy_core::mesh::{Edge, EdgeId, TOLERANCE, VertexId};
+use sketchy_core::model::{DefId, Definition, Model, Placement, Snapshot};
 use sketchy_core::select::{self, Entity, Op, Selection};
 use sketchy_core::transform::{Bent, Items};
 use sketchy_core::undo::History;
@@ -37,6 +40,7 @@ pub enum Action {
     Tool(Tool),
     ZoomExtents,
     Previous,
+    MakeComponent,
 }
 
 /// A toolbar button: code shown, tool name, shortcut, and what it does
@@ -47,7 +51,7 @@ type Button = (&'static str, &'static str, &'static str, Option<Action>);
 pub const TOOLBAR: &[&[Button]] = &[
     &[("S", "Select", "Space", Some(Action::Tool(Tool::Select))), ("La", "Lasso", "Shift+Space", Some(Action::Tool(Tool::Lasso)))],
     &[("B", "Paint Bucket", "B", None), ("E", "Eraser", "E", Some(Action::Tool(Tool::Eraser)))],
-    &[("G", "Make Component", "G", None)],
+    &[("G", "Make Component", "G", Some(Action::MakeComponent))],
     &[("L", "Line", "L", Some(Action::Tool(Tool::Line)))],
     &[
         ("R", "Rectangle", "R", Some(Action::Tool(Tool::Shape(Shape::Rectangle)))),
@@ -161,6 +165,7 @@ fn items_of<'a>(entities: impl IntoIterator<Item = &'a Entity>) -> Items {
         match *e {
             Entity::Edge(x) => items.edges.push(x),
             Entity::Face(f) => items.faces.push(f),
+            Entity::Instance(i) => items.instances.push(i),
         }
     }
     items
@@ -224,10 +229,19 @@ pub struct App {
     /// Where the current drag started, and the model point under it.
     press: Pos2,
     grab: DVec3,
-    pub mesh: Mesh,
-    /// Counts changes to `mesh`, so the renderer knows when to upload it again.
-    pub mesh_version: u64,
-    index: MeshIndex,
+    /// The document.
+    pub model: Model,
+    /// The edit context: the instance indexes from the top level to the definition being edited (GRP-005).
+    pub path: Vec<usize>,
+    /// The edit context's definition in model coordinates, which the tools edit; put back in the
+    /// model after each change.
+    pub work: Definition,
+    /// Every definition drawn, refreshed when the model changes.
+    pub placements: Vec<Placement>,
+    /// Each definition's spatial index, and the version of its mesh it was built for.
+    indexes: HashMap<DefId, (u64, MeshIndex)>,
+    /// The Create Component dialog's name while it is open (GRP-001).
+    naming: Option<String>,
     engine: Engine,
     line: LineTool,
     shape: ShapeTool,
@@ -248,8 +262,8 @@ pub struct App {
     typed: String,
     typed_bad: bool,
     pub selection: Selection,
-    /// Undo and redo steps for the mesh.
-    steps: History,
+    /// Undo and redo steps, each the definitions it changed.
+    steps: History<Snapshot>,
     /// Edges the Eraser has marked in the click or drag under way; `None` with none under way.
     marked: Option<Vec<EdgeId>>,
     /// The selection box's or lasso's points from the press; `None` with no drag under way, or after Esc.
@@ -258,7 +272,7 @@ pub struct App {
 
 impl Default for App {
     fn default() -> Self {
-        Self {
+        let mut app = Self {
             camera: Camera::default(),
             tool: Tool::Select,
             show_axes: true,
@@ -268,9 +282,12 @@ impl Default for App {
             last_scroll: f64::NEG_INFINITY,
             press: Pos2::ZERO,
             grab: DVec3::ZERO,
-            mesh: Mesh::new(),
-            mesh_version: 0,
-            index: MeshIndex::default(),
+            model: Model::default(),
+            path: Vec::new(),
+            work: Definition::default(),
+            placements: Vec::new(),
+            indexes: HashMap::new(),
+            naming: None,
             engine: Engine::default(),
             line: LineTool::default(),
             shape: ShapeTool::new(Shape::Rectangle),
@@ -289,8 +306,35 @@ impl Default for App {
             steps: History::default(),
             marked: None,
             outline: None,
-        }
+        };
+        app.load();
+        app
     }
+}
+
+/// Where a placement lies from the edit context (GRP-005).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Owner {
+    /// The definition being edited.
+    Active,
+    /// Inside its instance with this index.
+    Child(usize),
+    Outside,
+}
+
+/// The placed meshes inference and picking look at.
+fn placed<'a>(model: &'a Model, indexes: &'a HashMap<DefId, (u64, MeshIndex)>, placements: &[Placement]) -> Vec<Placed<'a>> {
+    placements.iter().map(|p| Placed { mesh: &model.defs[p.def].mesh, index: &indexes[&p.def].1, transform: p.transform }).collect()
+}
+
+/// The corners of the box `lo`..`hi`.
+fn corners((lo, hi): (DVec3, DVec3)) -> [DVec3; 8] {
+    std::array::from_fn(|i| DVec3::new([lo.x, hi.x][i & 1], [lo.y, hi.y][i >> 1 & 1], [lo.z, hi.z][i >> 2]))
+}
+
+/// The smallest box holding `points`.
+fn bounds(points: impl IntoIterator<Item = DVec3>) -> Option<(DVec3, DVec3)> {
+    points.into_iter().fold(None, |b, p| Some(b.map_or((p, p), |(lo, hi): (DVec3, DVec3)| (lo.min(p), hi.max(p)))))
 }
 
 /// The status bar hint for a tool.
@@ -334,7 +378,7 @@ impl App {
 
     /// The point navigation pivots on (NAV-016): the model under the cursor, else the ground or the target's depth.
     fn point_under(&self, p: Pos2) -> DVec3 {
-        pick(&self.mesh, &self.index, &probe(&self.camera, self.viewport, p))
+        pick(&placed(&self.model, &self.indexes, &self.placements), &probe(&self.camera, self.viewport, p))
             .unwrap_or_else(|| self.camera.point_under(self.ndc(p), self.aspect()))
     }
 
@@ -352,18 +396,218 @@ impl App {
         ))
     }
 
-    /// Call after every change to `mesh`. Entity ids may have changed, so the selection empties (SEL-009).
+    /// The edit context's definition and its transform to model coordinates.
+    fn context(&self) -> (DefId, DAffine3) {
+        self.model.at(&self.path).expect("the edit context exists")
+    }
+
+    /// Call after every change to `work`: puts it back in the model. Entity ids may have changed,
+    /// so the selection empties (SEL-009).
     pub fn mesh_changed(&mut self) {
-        self.index = MeshIndex::new(&self.mesh);
-        self.mesh_version += 1;
+        let (d, t) = self.context();
+        let version = self.model.defs[d].version;
+        self.model.defs[d] = Definition { version, ..self.work.mapped(&t.inverse()) };
+        self.model.touch(d);
+        self.refresh();
+    }
+
+    /// After the model or the edit context changes: loads the edit context's definition into
+    /// `work`, leaving contexts an undo took away.
+    fn load(&mut self) {
+        while self.model.at(&self.path).is_none() {
+            self.path.pop();
+        }
+        let (d, t) = self.context();
+        self.work = self.model.defs[d].mapped(&t);
+        self.refresh();
+    }
+
+    /// Rebuilds the placements and the indexes of the meshes that changed (GRP-010), and empties the selection.
+    fn refresh(&mut self) {
+        self.placements = self.model.placements();
+        for p in &self.placements {
+            let def = &self.model.defs[p.def];
+            match self.indexes.get(&p.def) {
+                Some((v, _)) if *v == def.version => {}
+                _ => {
+                    self.indexes.insert(p.def, (def.version, MeshIndex::new(&def.mesh)));
+                }
+            }
+        }
         self.selection.clear();
     }
 
-    /// Records a tool commit that changed the mesh from `before` as one undo step (UNDO-001).
-    fn commit(&mut self, name: &'static str, before: Mesh) {
+    /// Records a tool commit as one undo step holding the edit context's definition before it (UNDO-001).
+    fn commit(&mut self, name: &'static str) {
         self.error = None;
-        self.steps.commit(name, before);
+        let (d, _) = self.context();
+        self.steps.commit(name, self.model.snapshot(&[d]));
         self.mesh_changed();
+    }
+
+    /// Runs a command on the model with the edit context's definition, as one undo step (GRP-013).
+    fn command(&mut self, name: &'static str, f: impl FnOnce(&mut Model, DefId)) {
+        self.cancel();
+        let (d, _) = self.context();
+        self.steps.commit(name, self.model.snapshot(&[d]));
+        f(&mut self.model, d);
+        self.load();
+    }
+
+    /// Where placement `k` lies from the edit context.
+    fn owner(&self, k: usize) -> Owner {
+        match self.placements[k].path.strip_prefix(&self.path[..]) {
+            Some([]) => Owner::Active,
+            Some([i, ..]) => Owner::Child(*i),
+            None => Owner::Outside,
+        }
+    }
+
+    /// The placements inside instance `i` of the edit context.
+    fn inside(&self, i: usize) -> impl Iterator<Item = &Placement> {
+        (0..self.placements.len()).filter(move |&k| self.owner(k) == Owner::Child(i)).map(|k| &self.placements[k])
+    }
+
+    /// The edges of instance `i` of the edit context in model coordinates, moved by `t`.
+    fn instance_edges(&self, i: usize, t: &DAffine3) -> Vec<[DVec3; 2]> {
+        let mut out = Vec::new();
+        for p in self.inside(i) {
+            let (m, to) = (&self.model.defs[p.def].mesh, *t * p.transform);
+            out.extend(m.edges().iter().filter(|e| !e.hidden && !e.soft).map(|e| e.ends.map(|v| to.transform_point3(m.pos(v)))));
+        }
+        out
+    }
+
+    /// Instance `i`'s box along its own axes: its corners in model coordinates.
+    fn instance_box(&self, i: usize) -> Option<[DVec3; 8]> {
+        let to = self.work.instances[i].transform;
+        let back = to.inverse();
+        let points = self.inside(i).filter_map(|p| {
+            self.model.defs[p.def].mesh.bounds().map(|b| corners(b).map(|c| back.transform_point3(p.transform.transform_point3(c))))
+        });
+        Some(corners(bounds(points.flatten())?).map(|c| to.transform_point3(c)))
+    }
+
+    /// The box, aligned with the axes, of what `items` transforms (XFORM-010).
+    fn bounds_of(&self, items: &Items) -> Option<(DVec3, DVec3)> {
+        let mesh = self.work.mesh.bounds_of(items).map(corners).into_iter().flatten();
+        bounds(mesh.chain(items.instances.iter().filter_map(|&i| self.instance_box(i)).flatten()))
+    }
+
+    /// The whole model's box (NAV-008).
+    fn model_bounds(&self) -> Option<(DVec3, DVec3)> {
+        let placed = self.placements.iter().filter_map(|p| self.model.defs[p.def].mesh.bounds().map(|b| corners(b).map(|c| p.transform.transform_point3(c))));
+        bounds(placed.flatten())
+    }
+
+    /// Opens instance `i` of the edit context for editing (GRP-005). A group whose definition
+    /// other instances share is made unique first, so only it changes (GRP-009).
+    pub fn enter(&mut self, i: usize) {
+        self.cancel();
+        let (d, _) = self.context();
+        let def = self.model.defs[d].instances[i].def;
+        if self.model.defs[def].group && self.model.instances_of(def) > 1 {
+            self.model.make_unique(d, i);
+        }
+        self.path.push(i);
+        self.load();
+    }
+
+    /// Closes edit contexts until `depth` are open (GRP-005).
+    pub fn leave(&mut self, depth: usize) {
+        self.cancel();
+        self.path.truncate(depth);
+        self.load();
+    }
+
+    /// Makes a group or a component named `name` of the selection, and selects it (GRP-001, GRP-002).
+    pub fn make(&mut self, name: String, group: bool) {
+        if self.selection.is_empty() {
+            return;
+        }
+        let items = items_of(&self.selection);
+        let mut made = 0;
+        self.command(if group { "Make Group" } else { "Make Component" }, |m, d| made = m.make(d, &items, name, group));
+        self.selection = Selection::from([Entity::Instance(made)]);
+    }
+
+    /// The selected instances, last first, so removing them in order keeps the rest's indexes.
+    fn selected_instances(&self) -> Vec<usize> {
+        self.selection.iter().rev().filter_map(|e| if let Entity::Instance(i) = e { Some(*i) } else { None }).collect()
+    }
+
+    /// Whether instance `i` of the edit context is a component sharing its definition with another instance (GRP-007).
+    fn shared(&self, i: usize) -> bool {
+        let d = self.work.instances[i].def;
+        !self.model.defs[d].group && self.model.instances_of(d) > 1
+    }
+
+    /// Make Unique on the selected instances that share their definition (GRP-007).
+    pub fn make_unique(&mut self) {
+        let shared: Vec<usize> = self.selected_instances().into_iter().filter(|&i| self.shared(i)).collect();
+        if !shared.is_empty() {
+            self.command("Make Unique", |m, d| shared.iter().for_each(|&i| m.make_unique(d, i)));
+        }
+    }
+
+    /// Explode on the selected instances (GRP-008).
+    pub fn explode(&mut self) {
+        let chosen = self.selected_instances();
+        if !chosen.is_empty() {
+            self.command("Explode", |m, d| chosen.iter().for_each(|&i| m.explode(d, i)));
+        }
+    }
+
+    /// Whether the active tool has an operation under way.
+    fn busy(&self) -> bool {
+        self.line.start.is_some()
+            || !self.shape.clicks().is_empty()
+            || self.push.line().is_some()
+            || self.mover.from().is_some()
+            || self.rotate.plane().is_some()
+            || self.scale.line().is_some()
+            || self.outline.is_some()
+            || self.marked.is_some()
+            || !self.typed.is_empty()
+    }
+
+    /// The Outliner's rows: each instance's path from the top level and its name, in nesting order (GRP-011).
+    pub fn outline(&self) -> Vec<(Vec<usize>, String)> {
+        let mut rows: Vec<(Vec<usize>, String)> = self.placements[1..]
+            .iter()
+            .map(|p| {
+                let def = &self.model.defs[p.def];
+                (p.path.clone(), if def.group { def.name.clone() } else { format!("<{}>", def.name) })
+            })
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    /// Selects the instance at `path` from the Outliner, opening the context holding it (GRP-011).
+    pub fn outliner_select(&mut self, path: &[usize]) {
+        let Some((&last, parent)) = path.split_last() else { return };
+        let common = self.path.iter().zip(parent).take_while(|(a, b)| a == b).count();
+        if common < self.path.len() {
+            self.leave(common);
+        }
+        for &i in &parent[common..] {
+            self.enter(i);
+        }
+        self.selection = Selection::from([Entity::Instance(last)]);
+    }
+
+    /// After a Move, Rotate or Scale, what was selected stays selected where it went, or its copies do (SEL-009).
+    fn keep_selection(&mut self, kept: bool) {
+        let last = match self.tool {
+            Tool::Move => self.mover.last_change(),
+            Tool::Rotate => self.rotate.last_change(),
+            Tool::Scale => self.scale.last_change(),
+            _ => None,
+        };
+        if kept && let Some((before, items, t, copy)) = last {
+            self.selection = select::transformed(before, &self.work, items, &t, copy);
+        }
     }
 
     /// Ends the active tool's operation, forgetting what a typed value would amend (UNDO-005).
@@ -379,10 +623,22 @@ impl App {
 
     /// Undo (`redo` false) or Redo (UNDO-002).
     pub fn undo(&mut self, redo: bool) {
-        let done = if redo { self.steps.redo(&mut self.mesh) } else { self.steps.undo(&mut self.mesh) };
+        // The definitions holding the open contexts, outermost first.
+        let holders: Vec<DefId> = (0..self.path.len()).map(|k| self.model.at(&self.path[..k]).expect("the edit context exists").0).collect();
+        let (model, mut swapped) = (&mut self.model, Vec::new());
+        let swap = |s: Snapshot| {
+            swapped = s.iter().map(|x| x.0).collect();
+            model.swap(s)
+        };
+        let done = if redo { self.steps.redo(swap) } else { self.steps.undo(swap) };
         if done {
+            // A step that changed a definition holding the open context closes it there, as its
+            // instances may have moved (GRP-013).
+            if let Some(k) = holders.iter().position(|d| swapped.contains(d)) {
+                self.path.truncate(k);
+            }
             self.cancel();
-            self.mesh_changed();
+            self.load();
         }
     }
 
@@ -391,46 +647,47 @@ impl App {
         if self.selection.is_empty() {
             return;
         }
-        let edges: Vec<EdgeId> = self.selection.iter().filter_map(|e| if let Entity::Edge(x) = e { Some(*x) } else { None }).collect();
-        let faces: Vec<_> = self.selection.iter().filter_map(|e| if let Entity::Face(f) = e { Some(*f) } else { None }).collect();
-        let before = self.mesh.clone();
-        self.mesh.erase(&edges, &faces);
+        let items = items_of(&self.selection);
+        for i in self.selected_instances() {
+            self.work.instances.remove(i);
+        }
+        self.work.mesh.erase(&items.edges, &items.faces);
         self.cancel();
-        self.commit("Erase", before);
+        self.commit("Erase");
     }
 
     /// Edit > Unhide > All (ERASE-006).
     fn unhide_all(&mut self) {
-        let before = self.mesh.clone();
-        for e in 0..self.mesh.edges().len() {
-            self.mesh.set_hidden(EdgeId(e), false);
+        let before = self.work.mesh.clone();
+        for e in 0..self.work.mesh.edges().len() {
+            self.work.mesh.set_hidden(EdgeId(e), false);
         }
-        if self.mesh != before {
+        if self.work.mesh != before {
             self.cancel();
-            self.commit("Unhide", before);
+            self.commit("Unhide");
         }
     }
 
     /// Applies the Eraser to the edges it marked (ERASE-002, ERASE-003).
     fn erase_marked(&mut self, mode: EraserMode) {
         let edges = self.marked.take().unwrap_or_default();
-        let before = self.mesh.clone();
+        let before = self.work.mesh.clone();
         let name = match mode {
             EraserMode::Erase => {
-                self.mesh.erase(&edges, &[]);
+                self.work.mesh.erase(&edges, &[]);
                 "Erase"
             }
             EraserMode::Hide => {
-                edges.iter().for_each(|&e| self.mesh.set_hidden(e, true));
+                edges.iter().for_each(|&e| self.work.mesh.set_hidden(e, true));
                 "Hide"
             }
             EraserMode::Soften | EraserMode::Unsoften => {
-                edges.iter().for_each(|&e| self.mesh.set_soft(e, mode == EraserMode::Soften));
+                edges.iter().for_each(|&e| self.work.mesh.set_soft(e, mode == EraserMode::Soften));
                 if mode == EraserMode::Soften { "Soften Edges" } else { "Unsoften Edges" }
             }
         };
-        if self.mesh != before {
-            self.commit(name, before);
+        if self.work.mesh != before {
+            self.commit(name);
         }
     }
 
@@ -438,10 +695,16 @@ impl App {
     pub fn entity_info(&self) -> String {
         match (self.selection.len(), self.selection.first()) {
             (1, Some(Entity::Edge(e))) => {
-                let [a, b] = self.mesh.edges()[e.0].ends.map(|v| self.mesh.pos(v));
+                let [a, b] = self.work.mesh.edges()[e.0].ends.map(|v| self.work.mesh.pos(v));
                 format!("Edge\nLength {}", format_length(a.distance(b)))
             }
             (1, Some(Entity::Face(_))) => "Face".to_owned(),
+            // A group shows its name, a component its definition's name and how many instances it has (GRP-012).
+            (1, Some(&Entity::Instance(i))) => {
+                let d = self.work.instances[i].def;
+                let def = &self.model.defs[d];
+                if def.group { format!("Group\nName {}", def.name) } else { format!("Component ({} in model)\nDefinition {}", self.model.instances_of(d), def.name) }
+            }
             (0, _) => "No Selection".to_owned(),
             (n, _) => format!("{n} Entities"),
         }
@@ -486,9 +749,8 @@ impl App {
     /// A shape tool's click at the cursor, `pos` on screen.
     fn shape_click(&mut self, pos: Pos2, p: DVec3) {
         let face = if self.shape.clicks().is_empty() { self.face_under(pos, p) } else { None };
-        if self.shape.click(&mut self.mesh, face).is_some() {
-            let before = self.shape.before().expect("a commit keeps the mesh before it").clone();
-            self.commit(self.shape.shape.name(), before);
+        if self.shape.click(&mut self.work.mesh, face).is_some() {
+            self.commit(self.shape.shape.name());
         }
         self.line_moved();
     }
@@ -496,8 +758,8 @@ impl App {
     /// The normal of the face under `pos` on screen, when `p` lies in its plane (SHAPE-002).
     fn face_under(&self, pos: Pos2, p: DVec3) -> Option<DVec3> {
         let Some(Entity::Face(f)) = self.entity_at(pos, |_| false) else { return None };
-        let face = &self.mesh.faces()[f.0];
-        ((p - self.mesh.pos(face.outer[0].from)).dot(face.normal).abs() <= TOLERANCE).then_some(face.normal)
+        let face = &self.work.mesh.faces()[f.0];
+        ((p - self.work.mesh.pos(face.outer[0].from)).dot(face.normal).abs() <= TOLERANCE).then_some(face.normal)
     }
 
     /// The inferred point on the shape's drawing plane, if it fixes one (SHAPE-002): an inferred point
@@ -523,9 +785,8 @@ impl App {
 
     /// The Line tool's click at `p`.
     fn line_click(&mut self, p: DVec3) {
-        let before = self.mesh.clone();
-        if self.line.click(&mut self.mesh, p) {
-            self.commit("Line", before);
+        if self.line.click(&mut self.work.mesh, p) {
+            self.commit("Line");
         }
         self.line_moved();
     }
@@ -539,17 +800,20 @@ impl App {
     /// Enter in the Measurements box: applies the typed value to the active tool.
     fn apply_typed(&mut self) {
         if matches!(self.tool, Tool::Move | Tool::Rotate | Tool::Scale) {
-            let before = self.mesh.clone();
             let (result, name) = match self.tool {
-                Tool::Move => (self.mover.typed(&mut self.mesh, &self.typed), "Move"),
-                Tool::Rotate => (Ok(self.rotate.typed(&mut self.mesh, &self.typed)), "Rotate"),
-                _ => (Ok(self.scale.typed(&mut self.mesh, &self.typed)), "Scale"),
+                Tool::Move => (self.mover.typed(&mut self.work, &self.typed), "Move"),
+                Tool::Rotate => (Ok(self.rotate.typed(&mut self.work, &self.typed)), "Rotate"),
+                _ => (Ok(self.scale.typed(&mut self.work, &self.typed)), "Scale"),
             };
+            let kept = !self.selection.is_empty();
             match result {
-                Ok(Some(Commit::New)) => self.commit(name, before),
+                Ok(Some(Commit::New)) => self.commit(name),
                 Ok(Some(Commit::Amend)) => self.mesh_changed(),
                 Ok(None) => {}
                 Err(Bent) => self.error = Some(BENT),
+            }
+            if matches!(result, Ok(Some(_))) {
+                self.keep_selection(kept);
             }
             self.typed_bad = !matches!(result, Ok(Some(_)));
             if !self.typed_bad {
@@ -559,10 +823,9 @@ impl App {
             return;
         }
         if self.tool == Tool::PushPull {
-            let before = self.mesh.clone();
-            let committed = self.push.typed(&mut self.mesh, &self.typed);
+            let committed = self.push.typed(&mut self.work.mesh, &self.typed);
             match committed {
-                Some(Commit::New) => self.commit("Push/Pull", before),
+                Some(Commit::New) => self.commit("Push/Pull"),
                 Some(Commit::Amend) => self.mesh_changed(),
                 None => {}
             }
@@ -573,11 +836,10 @@ impl App {
             return;
         }
         if let Tool::Shape(s) = self.tool {
-            let typed = self.shape.typed(&mut self.mesh, &self.typed);
+            let typed = self.shape.typed(&mut self.work.mesh, &self.typed);
             match typed {
                 Typed::Committed(Commit::New) => {
-                    let before = self.shape.before().expect("a commit keeps the mesh before it").clone();
-                    self.commit(s.name(), before);
+                    self.commit(s.name());
                 }
                 Typed::Committed(Commit::Amend) => self.mesh_changed(),
                 _ => {}
@@ -590,11 +852,10 @@ impl App {
             return;
         }
         let toward = self.inference.as_ref().map(|i| i.point).or(self.line.start).unwrap_or_default();
-        let before = self.mesh.clone();
-        let committed = parse_length(&self.typed).and_then(|length| self.line.typed(&mut self.mesh, length, toward));
+        let committed = parse_length(&self.typed).and_then(|length| self.line.typed(&mut self.work.mesh, length, toward));
         // An amend changes the step its segment made (UNDO-001).
         match committed {
-            Some(Commit::New) => self.commit("Line", before),
+            Some(Commit::New) => self.commit("Line"),
             Some(Commit::Amend) => self.mesh_changed(),
             None => {}
         }
@@ -651,11 +912,17 @@ impl App {
             }
             Action::ZoomExtents => {
                 self.remember();
-                self.camera.zoom_extents(self.mesh.bounds(), self.aspect());
+                self.camera.zoom_extents(self.model_bounds(), self.aspect());
             }
             Action::Previous => {
                 if let Some(c) = self.history.pop() {
                     self.camera = c;
+                }
+            }
+            // G opens the Create Component dialog for the selection (GRP-001).
+            Action::MakeComponent => {
+                if !self.selection.is_empty() {
+                    self.naming = Some(self.model.unique_name("Component"));
                 }
             }
         }
@@ -685,12 +952,88 @@ impl App {
                     egui::CollapsingHeader::new(name).default_open(name == "Entity Info").show(ui, |ui| {
                         if name == "Entity Info" {
                             ui.label(self.entity_info());
+                        } else if name == "Outliner" {
+                            self.outliner(ui);
                         }
                     });
                 }
             });
         }
         egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui));
+        self.naming_dialog(ui.ctx());
+    }
+
+    /// The Outliner: each group and component indented under the one holding it; a click selects it (GRP-011).
+    fn outliner(&mut self, ui: &mut egui::Ui) {
+        for (path, name) in self.outline() {
+            let (&last, parent) = path.split_last().expect("an instance has a path");
+            let selected = parent == self.path.as_slice() && self.selection.contains(&Entity::Instance(last));
+            ui.horizontal(|ui| {
+                ui.add_space(16.0 * parent.len() as f32);
+                if ui.selectable_label(selected, name).clicked() {
+                    self.outliner_select(&path);
+                }
+            });
+        }
+    }
+
+    /// The Create Component dialog: the definition's name, then Create or Cancel (GRP-001).
+    fn naming_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut name) = self.naming.take() else { return };
+        let (mut create, mut open) = (false, true);
+        let modal = egui::Modal::new(egui::Id::unique("Create Component")).show(ctx, |ui| {
+            ui.heading("Create Component");
+            ui.horizontal(|ui| {
+                ui.label("Definition:");
+                let field = ui.text_edit_singleline(&mut name);
+                create |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                field.request_focus();
+            });
+            ui.horizontal(|ui| {
+                create |= ui.button("Create").clicked();
+                open &= !ui.button("Cancel").clicked();
+            });
+        });
+        open &= !modal.should_close();
+        if create {
+            self.make(name, false);
+        } else if open {
+            self.naming = Some(name);
+        }
+    }
+
+    /// The context menu's commands for the selection (modeler-ux.md, Context menu).
+    fn context_menu(&mut self, ui: &mut egui::Ui) {
+        let any = !self.selection.is_empty();
+        let instances = self.selected_instances();
+        if ui.add_enabled(any, egui::Button::new("Erase")).clicked() {
+            self.erase_selection();
+            ui.close();
+        }
+        if let (&[i], 1) = (instances.as_slice(), self.selection.len()) {
+            let label = if self.model.defs[self.work.instances[i].def].group { "Edit Group" } else { "Edit Component" };
+            if ui.button(label).clicked() {
+                self.enter(i);
+                ui.close();
+            }
+        }
+        if instances.iter().any(|&i| self.shared(i)) && ui.button("Make Unique").clicked() {
+            self.make_unique();
+            ui.close();
+        }
+        if !instances.is_empty() && ui.button("Explode").clicked() {
+            self.explode();
+            ui.close();
+        }
+        ui.separator();
+        if ui.add_enabled(any, egui::Button::new("Make Group")).clicked() {
+            self.make("Group".into(), true);
+            ui.close();
+        }
+        if ui.add_enabled(any, egui::Button::new("Make Component...")).clicked() {
+            self.run(Action::MakeComponent);
+            ui.close();
+        }
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -726,13 +1069,15 @@ impl App {
                             self.typed.pop();
                         }
                         Key::Enter if typing => self.apply_typed(),
+                        // Esc with nothing under way closes the group or component being edited (GRP-005).
+                        Key::Escape if !self.busy() && !self.path.is_empty() => self.leave(self.path.len() - 1),
                         Key::Escape => self.escape(),
                         // Menu commands (modeler-ux.md, Commands); Redo is Shift+Command+Z on macOS.
                         // Held, Undo and Redo repeat.
                         Key::Z if m.command && !typing => self.undo(m.shift && cfg!(target_os = "macos")),
                         Key::Y if m.command && !typing && !cfg!(target_os = "macos") => self.undo(true),
                         _ if typing || repeat => {}
-                        Key::A if m.command => self.selection = select::all(&self.mesh),
+                        Key::A if m.command => self.select_all(),
                         Key::T if m.command => self.selection.clear(),
                         Key::Delete => self.erase_selection(),
                         Key::Backspace if cfg!(target_os = "macos") => self.erase_selection(),
@@ -757,6 +1102,7 @@ impl App {
                                 (Key::Space, false) => Action::Tool(Tool::Select),
                                 (Key::Space, true) => Action::Tool(Tool::Lasso),
                                 (Key::E, false) => Action::Tool(Tool::Eraser),
+                                (Key::G, false) => Action::MakeComponent,
                                 (Key::L, false) => Action::Tool(Tool::Line),
                                 (Key::R, false) => Action::Tool(Tool::Shape(Shape::Rectangle)),
                                 (Key::C, false) => Action::Tool(Tool::Shape(Shape::Circle)),
@@ -825,7 +1171,7 @@ impl App {
         }
         ui.separator();
         if ui.add(egui::Button::new("Select All").shortcut_text("Ctrl+A")).clicked() {
-            self.selection = select::all(&self.mesh);
+            self.select_all();
         }
         if ui.add_enabled(any, egui::Button::new("Select None").shortcut_text("Ctrl+T")).clicked() {
             self.selection.clear();
@@ -836,6 +1182,16 @@ impl App {
                 self.unhide_all();
             }
         });
+        ui.separator();
+        if ui.add_enabled(any, egui::Button::new("Make Component...").shortcut_text("G")).clicked() {
+            self.run(Action::MakeComponent);
+        }
+        if ui.add_enabled(any, egui::Button::new("Make Group")).clicked() {
+            self.make("Group".into(), true);
+        }
+        if ui.add_enabled(!self.path.is_empty(), egui::Button::new("Close Group/Component")).clicked() {
+            self.leave(self.path.len() - 1);
+        }
     }
 
     fn tool_item(&mut self, ui: &mut egui::Ui, name: &str) {
@@ -1009,6 +1365,24 @@ impl App {
                 self.camera.zoom_about(self.point_under(pos), SCROLL_ZOOM.powf(lines));
             }
         }
+        // A right-click on what is not selected selects it, then the context menu opens (modeler-ux.md, Context menu).
+        if response.secondary_clicked()
+            && let Some(p) = response.interact_pointer_pos()
+            && let Some(e) = self.entity_at(p, |e| !e.soft)
+            && !self.selection.contains(&e)
+        {
+            self.selection = Selection::from([e]);
+        }
+        response.context_menu(|ui| self.context_menu(ui));
+        // A selected instance shows its box in blue (GRP-004).
+        for i in self.selected_instances() {
+            let Some(c) = self.instance_box(i) else { continue };
+            for (a, bit) in (0..8).flat_map(|a| [1, 2, 4].map(|bit| (a, bit))).filter(|(a, bit)| a & bit == 0) {
+                if let (Some(p), Some(q)) = (self.to_screen(c[a]), self.to_screen(c[a | bit])) {
+                    ui.painter().line_segment([p, q], Stroke::new(1.0, SELECTED));
+                }
+            }
+        }
         self.taps(ui, mods);
         match self.tool {
             Tool::Line | Tool::Shape(_) => self.line_input(ui, &response, latest, mods, time),
@@ -1043,14 +1417,14 @@ impl App {
 
     /// The inference at `pos`, the current one locked while `held` (INF-010).
     fn infer(&mut self, pos: Pos2, time: f64, held: bool) -> Inference {
-        let mut inf = self.engine.infer(&self.mesh, &self.index, &probe(&self.camera, self.viewport, pos), time);
+        let mut inf = self.engine.infer(&placed(&self.model, &self.indexes, &self.placements), &probe(&self.camera, self.viewport, pos), time);
         if held != self.lock_held {
             if held {
                 self.engine.hold(&inf);
             } else {
                 self.engine.release();
             }
-            inf = self.engine.infer(&self.mesh, &self.index, &probe(&self.camera, self.viewport, pos), time);
+            inf = self.engine.infer(&placed(&self.model, &self.indexes, &self.placements), &probe(&self.camera, self.viewport, pos), time);
         }
         self.lock_held = held;
         inf
@@ -1064,7 +1438,7 @@ impl App {
         }
         if vertex
             && inf.kind == Kind::Endpoint
-            && let Some(v) = self.mesh.vertices().iter().position(|v| v.pos.distance(inf.point) <= TOLERANCE)
+            && let Some(v) = self.work.mesh.vertices().iter().position(|v| v.pos.distance(inf.point) <= TOLERANCE)
         {
             return Some(Items { vertices: vec![VertexId(v)], ..Default::default() });
         }
@@ -1073,12 +1447,13 @@ impl App {
 
     /// Draws `items` as selected, to show what a click would act on.
     fn highlight(&self, painter: &egui::Painter, items: &Items) {
-        for [a, b] in self.mesh.transformed_edges(items, &DAffine3::IDENTITY, true) {
+        let instances = items.instances.iter().flat_map(|&i| self.instance_edges(i, &DAffine3::IDENTITY));
+        for [a, b] in self.work.mesh.transformed_edges(items, &DAffine3::IDENTITY, true).into_iter().chain(instances) {
             if let (Some(a), Some(b)) = (self.to_screen(a), self.to_screen(b)) {
                 painter.line_segment([a, b], Stroke::new(2.0, SELECTED));
             }
         }
-        for p in items.vertices.iter().filter_map(|&v| self.to_screen(self.mesh.pos(v))) {
+        for p in items.vertices.iter().filter_map(|&v| self.to_screen(self.work.mesh.pos(v))) {
             painter.circle_filled(p, 4.0, SELECTED);
         }
     }
@@ -1098,9 +1473,12 @@ impl App {
         if self.mover.from().is_some() {
             self.mover.hover(inf.point);
             if pressed || response.drag_stopped_by(PointerButton::Primary) {
-                let before = self.mesh.clone();
-                match self.mover.click(&mut self.mesh) {
-                    Ok(Some(_)) => self.commit("Move", before),
+                let kept = !self.selection.is_empty();
+                match self.mover.click(&mut self.work) {
+                    Ok(Some(_)) => {
+                        self.commit("Move");
+                        self.keep_selection(kept);
+                    }
                     Ok(None) => {}
                     Err(Bent) => self.error = Some(BENT),
                 }
@@ -1143,9 +1521,10 @@ impl App {
         let painter = ui.painter();
         let target = self.rotate.plane().is_none().then(|| self.target(pos, &inf, false)).flatten();
         if pressed || response.drag_stopped_by(PointerButton::Primary) && self.rotate.plane().is_some() {
-            let before = self.mesh.clone();
-            if self.rotate.click(&mut self.mesh, target, p, normal).is_some() {
-                self.commit("Rotate", before);
+            let kept = !self.selection.is_empty();
+            if self.rotate.click(&mut self.work, target, p, normal).is_some() {
+                self.commit("Rotate");
+                self.keep_selection(kept);
             }
             self.line_moved();
         } else if let Some(items) = &target {
@@ -1196,7 +1575,7 @@ impl App {
         if let Some((f, d)) = self.scale.line() {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(DWELL));
             let probe = probe(&self.camera, self.viewport, pos);
-            let mut inf = self.engine.infer(&self.mesh, &self.index, &probe, time);
+            let mut inf = self.engine.infer(&placed(&self.model, &self.indexes, &self.placements), &probe, time);
             // A point sets the factor level with it; otherwise the point of the line nearest the cursor.
             if !matches!(inf.kind, Kind::Endpoint | Kind::Midpoint | Kind::Intersection | Kind::OnEdge) {
                 inf.point = f + d * screen_nearest(&probe, f, d).unwrap_or(1.0);
@@ -1204,9 +1583,10 @@ impl App {
             }
             self.scale.hover(inf.point);
             if pressed || response.drag_stopped_by(PointerButton::Primary) {
-                let before = self.mesh.clone();
-                if self.scale.click(&mut self.mesh).is_some() {
-                    self.commit("Scale", before);
+                let kept = !self.selection.is_empty();
+                if self.scale.click(&mut self.work).is_some() {
+                    self.commit("Scale");
+                    self.keep_selection(kept);
                 }
             }
             self.draw_inference(painter, &inf, pos);
@@ -1217,7 +1597,7 @@ impl App {
             return;
         }
         let items = items_of(&self.selection);
-        let Some((lo, hi)) = self.mesh.bounds_of(&items) else {
+        let Some((lo, hi)) = self.bounds_of(&items) else {
             if pressed {
                 self.selection = self.entity_at(pos, |e| !e.soft).into_iter().collect();
             }
@@ -1255,9 +1635,20 @@ impl App {
         }
     }
 
-    /// The entity under `p` for which `edge_ok` holds of an edge.
+    /// What is under `p`, for which `edge_ok` holds of an edge: its placement and entity.
+    fn pick_at(&self, p: Pos2, edge_ok: impl Fn(&Edge) -> bool) -> Option<(usize, Entity)> {
+        pick_entity(&placed(&self.model, &self.indexes, &self.placements), &probe(&self.camera, self.viewport, p), edge_ok)
+    }
+
+    /// The entity of the edit context under `p`, for which `edge_ok` holds of an edge: an edge or
+    /// face of its mesh, or the instance holding what is there (GRP-004); none outside it.
     fn entity_at(&self, p: Pos2, edge_ok: impl Fn(&Edge) -> bool) -> Option<Entity> {
-        pick_entity(&self.mesh, &self.index, &probe(&self.camera, self.viewport, p), edge_ok)
+        let (k, e) = self.pick_at(p, edge_ok)?;
+        match self.owner(k) {
+            Owner::Active => Some(e),
+            Owner::Child(i) => Some(Entity::Instance(i)),
+            Owner::Outside => None,
+        }
     }
 
     /// The Select and Lasso tools' clicks, boxes and loops (SEL-002..SEL-006).
@@ -1274,12 +1665,21 @@ impl App {
         if let Some(p) = response.interact_pointer_pos()
             && response.clicked_by(PointerButton::Primary)
         {
+            let hit = self.pick_at(p, |e| !e.soft);
             let picked = self.entity_at(p, |e| !e.soft);
-            if response.triple_clicked_by(PointerButton::Primary) {
-                let all = picked.map(|e| select::connected(&self.mesh, e)).unwrap_or_default();
+            if !self.path.is_empty() && hit.is_none_or(|(k, _)| self.owner(k) == Owner::Outside) {
+                // A click outside the edit context closes it, back to the context holding what was clicked (GRP-005).
+                let depth = hit.map_or(0, |(k, _)| self.placements[k].path.iter().zip(&self.path).take_while(|(a, b)| a == b).count());
+                self.leave(depth);
+            } else if response.triple_clicked_by(PointerButton::Primary) {
+                let all = picked.map(|e| select::connected(&self.work.mesh, e)).unwrap_or_default();
                 select::apply(&mut self.selection, many, all);
+            } else if response.double_clicked_by(PointerButton::Primary)
+                && let Some(Entity::Instance(i)) = picked
+            {
+                self.enter(i);
             } else if response.double_clicked_by(PointerButton::Primary) {
-                let both = picked.map(|e| select::with_neighbours(&self.mesh, e)).unwrap_or_default();
+                let both = picked.map(|e| select::with_neighbours(&self.work.mesh, e)).unwrap_or_default();
                 select::apply(&mut self.selection, many, both);
             } else {
                 select::apply(&mut self.selection, op, picked);
@@ -1323,10 +1723,30 @@ impl App {
             self.outline = None;
             if polygon.len() >= 3 {
                 let ndc: Vec<DVec2> = polygon.iter().map(|&p| self.ndc(p)).collect();
-                let picked = select::within(&self.mesh, &self.camera, self.aspect(), &ndc, crossing);
+                let mut picked = select::within(&self.work.mesh, &DAffine3::IDENTITY, &self.camera, self.aspect(), &ndc, crossing);
+                picked.extend((0..self.work.instances.len()).filter(|&i| self.boxed(i, &ndc, crossing)).map(Entity::Instance));
                 select::apply(&mut self.selection, op, picked);
             }
         }
+    }
+
+    /// Whether a selection box or lasso, `polygon` in normalised device coordinates, picks instance
+    /// `i` of the edit context: wholly inside it, or with `crossing` inside or crossing it (GRP-004).
+    fn boxed(&self, i: usize, polygon: &[DVec2], crossing: bool) -> bool {
+        let counts: Vec<(usize, usize)> = self
+            .inside(i)
+            .map(|p| {
+                let m = &self.model.defs[p.def].mesh;
+                (select::within(m, &p.transform, &self.camera, self.aspect(), polygon, crossing).len(), select::all(m).len())
+            })
+            .collect();
+        if crossing { counts.iter().any(|c| c.0 > 0) } else { counts.iter().any(|c| c.1 > 0) && counts.iter().all(|c| c.0 == c.1) }
+    }
+
+    /// Select All: every edge that is not hidden, every face and every instance (SEL-007).
+    fn select_all(&mut self) {
+        self.selection = select::all(&self.work.mesh);
+        self.selection.extend((0..self.work.instances.len()).map(Entity::Instance));
     }
 
     /// The Eraser: marks the edges the cursor passes while the button is down, then applies (ERASE-002).
@@ -1358,7 +1778,7 @@ impl App {
             self.erase_marked(mode);
         }
         for &e in self.marked.iter().flatten() {
-            let [a, b] = self.mesh.edges()[e.0].ends.map(|v| self.mesh.pos(v));
+            let [a, b] = self.work.mesh.edges()[e.0].ends.map(|v| self.work.mesh.pos(v));
             if let (Some(a), Some(b)) = (self.to_screen(a), self.to_screen(b)) {
                 ui.painter().line_segment([a, b], Stroke::new(3.0, SELECTED));
             }
@@ -1394,7 +1814,7 @@ impl App {
             } else {
                 self.line_click(inf.point);
             }
-            inf = self.engine.infer(&self.mesh, &self.index, &probe(&self.camera, self.viewport, pos), time);
+            inf = self.engine.infer(&placed(&self.model, &self.indexes, &self.placements), &probe(&self.camera, self.viewport, pos), time);
             if shape {
                 self.shape.hover(self.on_plane(&inf, pos, alt), alt);
             }
@@ -1418,17 +1838,15 @@ impl App {
         let pressed = response.hovered() && ui.input(|i| i.pointer.primary_pressed());
         if response.double_clicked_by(PointerButton::Primary)
             && let Some(f) = face
+            && self.push.double_click(&mut self.work.mesh, f).is_some()
         {
-            let before = self.mesh.clone();
-            if self.push.double_click(&mut self.mesh, f).is_some() {
-                self.commit("Push/Pull", before);
-            }
+            self.commit("Push/Pull");
         }
         let painter = ui.painter();
         if let Some((from, dir)) = self.push.line() {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(DWELL));
             let probe = probe(&self.camera, self.viewport, pos);
-            let mut inf = self.engine.infer(&self.mesh, &self.index, &probe, time);
+            let mut inf = self.engine.infer(&placed(&self.model, &self.indexes, &self.placements), &probe, time);
             // A point, or a face out of the pushed face's plane, sets the distance level with it (PUSH-003).
             let level = (inf.point - from).dot(dir);
             let point = matches!(inf.kind, Kind::Endpoint | Kind::Midpoint | Kind::Intersection | Kind::OnEdge);
@@ -1438,11 +1856,8 @@ impl App {
                 inf.guides.clear();
             }
             self.push.hover(inf.point);
-            if pressed || response.drag_stopped_by(PointerButton::Primary) {
-                let before = self.mesh.clone();
-                if self.push.click(&mut self.mesh).is_some() {
-                    self.commit("Push/Pull", before);
-                }
+            if (pressed || response.drag_stopped_by(PointerButton::Primary)) && self.push.click(&mut self.work.mesh).is_some() {
+                self.commit("Push/Pull");
             }
             self.draw_inference(painter, &inf, pos);
             if self.inference.as_ref() != Some(&inf) {
@@ -1451,11 +1866,11 @@ impl App {
             self.inference = Some(inf);
         } else if let Some(f) = face {
             if pressed {
-                self.push.start(&self.mesh, f, self.point_under(pos));
+                self.push.start(&self.work.mesh, f, self.point_under(pos));
                 ui.ctx().request_repaint();
             }
             // The face under the cursor is highlighted (PUSH-002).
-            for l in self.mesh.face_loops(f) {
+            for l in self.work.mesh.face_loops(f) {
                 let points: Option<Vec<Pos2>> = l.iter().chain(&l[..1]).map(|p| self.to_screen(p.0)).collect();
                 if let Some(points) = points {
                     painter.add(egui::Shape::line(points, Stroke::new(2.0, SELECTED)));
@@ -1480,11 +1895,20 @@ impl App {
             }
         }
         // The segment, shape or push being drawn (LINE-003, SHAPE-008, PUSH-002); a segment takes its inference's colour.
-        let segments = match self.tool {
-            Tool::PushPull => self.push.preview(&self.mesh),
-            Tool::Move => self.mover.preview(&self.mesh),
-            Tool::Rotate => self.rotate.preview(&self.mesh),
-            Tool::Scale => self.scale.preview(&self.mesh),
+        let (pending, copy) = match self.tool {
+            Tool::Move => (self.mover.pending(), self.mover.copy),
+            Tool::Rotate => (self.rotate.pending(), self.rotate.copy),
+            Tool::Scale => (self.scale.pending(), false),
+            _ => (None, false),
+        };
+        // Instances moving show their edges where they go (GRP-009).
+        let segments = match (self.tool, pending) {
+            (Tool::PushPull, _) => self.push.preview(&self.work.mesh),
+            (_, Some((items, t))) => {
+                let mut s = self.work.mesh.transformed_edges(items, &t, copy);
+                s.extend(items.instances.iter().flat_map(|&i| self.instance_edges(i, &t)));
+                s
+            }
             _ => Vec::new(),
         };
         let previews = match self.tool {
@@ -1553,6 +1977,8 @@ impl App {
 mod tests {
     use super::*;
     use egui::{Event, RawInput, pos2, vec2};
+    use sketchy_core::mesh::Mesh;
+    use sketchy_core::model::ROOT;
 
     struct Harness {
         ctx: egui::Context,
@@ -1843,18 +2269,18 @@ mod tests {
         h.line();
         h.click_at(DVec3::ZERO);
         h.hover(DVec3::new(1000.0, 3.0, 0.0));
-        assert_eq!(h.app.mesh.edges().len(), 0);
+        assert_eq!(h.app.work.mesh.edges().len(), 0);
         assert_eq!(h.app.measurement().0, "Length");
         assert!(h.app.measurement().1.ends_with("1000 mm"), "{:?}", h.app.measurement());
         assert!(h.app.hint().starts_with("Select end point"));
         h.click_at(DVec3::new(1000.0, 3.0, 0.0));
-        let (a, b) = edges(&h.app.mesh)[0];
+        let (a, b) = edges(&h.app.work.mesh)[0];
         assert!(a.length() < 1.0 && (b - a).y == 0.0 && (b.x - 1000.0).abs() < 1.0, "snapped to the red axis: {a} {b}");
         // Pressing, dragging and releasing draws one segment.
         let (a, b) = (h.app.to_screen(DVec3::new(0.0, 2000.0, 0.0)).unwrap(), h.app.to_screen(DVec3::new(800.0, 2600.0, 0.0)).unwrap());
         h.key(Key::Escape, Modifiers::NONE);
         h.drag(PointerButton::Primary, a, b);
-        assert_eq!(h.app.mesh.edges().len(), 2);
+        assert_eq!(h.app.work.mesh.edges().len(), 2);
         assert_eq!(h.app.line.start.map(|s| s.distance(DVec3::new(800.0, 2600.0, 0.0)) < 10.0), Some(true));
     }
 
@@ -1869,7 +2295,7 @@ mod tests {
         assert_eq!(h.app.tool, Tool::Line, "letters after a digit go to the box");
         assert_eq!(h.app.measurement().1, "3m");
         h.key(Key::Enter, Modifiers::NONE);
-        let (a, b) = edges(&h.app.mesh)[0];
+        let (a, b) = edges(&h.app.work.mesh)[0];
         assert!((a.distance(b) - 3000.0).abs() < 1e-9 && (b - a).y == 0.0, "{a} {b}");
         h.type_text("25z");
         h.key(Key::Backspace, Modifiers::NONE);
@@ -1888,7 +2314,7 @@ mod tests {
         h.frame(vec![Event::PointerMoved(pos2(300.0, 885.0))]);
         h.type_text("500");
         h.key(Key::Enter, Modifiers::NONE);
-        let lengths: Vec<f64> = edges(&h.app.mesh).iter().map(|(a, b)| (a.distance(*b) * 1e6).round() / 1e6).collect();
+        let lengths: Vec<f64> = edges(&h.app.work.mesh).iter().map(|(a, b)| (a.distance(*b) * 1e6).round() / 1e6).collect();
         assert_eq!(lengths.len(), 2, "{lengths:?}");
         assert_eq!(lengths[1], 500.0);
     }
@@ -1902,7 +2328,7 @@ mod tests {
         h.hover(DVec3::new(500.0, 2.0, 0.0));
         h.type_text("12x");
         h.key(Key::Enter, Modifiers::NONE);
-        assert!(h.app.typed_bad && h.app.mesh.edges().is_empty());
+        assert!(h.app.typed_bad && h.app.work.mesh.edges().is_empty());
         assert_eq!(h.app.measurement().1, "12x");
         h.type_text("4");
         assert!(!h.app.typed_bad);
@@ -1917,9 +2343,9 @@ mod tests {
         for p in [(0.0, 0.0), (1000.0, 0.0), (1000.0, 800.0), (0.0, 800.0), (0.0, 0.0)] {
             h.click_at(DVec3::new(p.0, p.1, 0.0));
         }
-        assert_eq!(h.app.mesh.faces().len(), 1);
+        assert_eq!(h.app.work.mesh.faces().len(), 1);
         assert_eq!(h.app.line.start, None);
-        assert_eq!(h.app.mesh_version, 4);
+        assert_eq!(h.app.model.defs[0].version, 4, "four commits");
     }
 
     // LINE-003
@@ -2002,7 +2428,7 @@ mod tests {
         let mut h = Harness::new();
         let p = [(-2000.0, -2000.0), (2000.0, -2000.0), (2000.0, 2000.0), (-2000.0, 2000.0)].map(|(x, y)| DVec3::new(x, y, 1500.0));
         for i in 0..4 {
-            h.app.mesh.add_edge(p[i], p[(i + 1) % 4]);
+            h.app.work.mesh.add_edge(p[i], p[(i + 1) % 4]);
         }
         h.app.mesh_changed();
         let at = h.centre() + vec2(60.0, 40.0);
@@ -2028,7 +2454,7 @@ mod tests {
     #[test]
     fn zoom_extents_frames_the_geometry() {
         let mut h = Harness::new();
-        h.app.mesh.add_edge(DVec3::new(1e5, 0.0, 0.0), DVec3::new(1.2e5, 3e4, 9000.0));
+        h.app.work.mesh.add_edge(DVec3::new(1e5, 0.0, 0.0), DVec3::new(1.2e5, 3e4, 9000.0));
         h.app.mesh_changed();
         h.key(Key::Z, Modifiers::SHIFT);
         assert!(h.app.camera.target.distance(DVec3::new(1.1e5, 1.5e4, 4500.0)) < 1e-6);
@@ -2039,10 +2465,10 @@ mod tests {
         h.app.camera.set_view(StandardView::Top);
         let p = [(0.0, 0.0), (1000.0, 0.0), (1000.0, 800.0), (0.0, 800.0)].map(|(x, y)| DVec3::new(x, y, 0.0));
         for i in 0..4 {
-            h.app.mesh.add_edge(p[i], p[(i + 1) % 4]);
+            h.app.work.mesh.add_edge(p[i], p[(i + 1) % 4]);
         }
         for &x in splits {
-            h.app.mesh.add_edge(DVec3::new(x, 0.0, 0.0), DVec3::new(x, 800.0, 0.0));
+            h.app.work.mesh.add_edge(DVec3::new(x, 0.0, 0.0), DVec3::new(x, 800.0, 0.0));
         }
         h.app.mesh_changed();
         h.frame(vec![]);
@@ -2075,7 +2501,7 @@ mod tests {
 
         fn edge(&self, a: (f64, f64), b: (f64, f64)) -> Entity {
             let (a, b) = (DVec3::new(a.0, a.1, 0.0), DVec3::new(b.0, b.1, 0.0));
-            let m = &self.app.mesh;
+            let m = &self.app.work.mesh;
             let i = m.edges().iter().position(|e| {
                 let [p, q] = e.ends.map(|v| m.pos(v));
                 (p == a && q == b) || (p == b && q == a)
@@ -2154,7 +2580,7 @@ mod tests {
     fn sel_005_double_and_triple_clicks() {
         let mut h = Harness::new();
         ground_rect(&mut h, &[]);
-        h.app.mesh.add_edge(DVec3::new(3000.0, 0.0, 0.0), DVec3::new(3000.0, 800.0, 0.0));
+        h.app.work.mesh.add_edge(DVec3::new(3000.0, 0.0, 0.0), DVec3::new(3000.0, 800.0, 0.0));
         h.app.mesh_changed();
         h.clicks(DVec3::new(500.0, 400.0, 0.0), 2);
         assert_eq!(h.app.selection.len(), 5, "the face and its four edges");
@@ -2199,11 +2625,11 @@ mod tests {
         assert!(h.app.selection.is_empty());
         h.clicks(DVec3::new(500.0, 400.0, 0.0), 1);
         h.key(Key::Delete, Modifiers::NONE);
-        assert_eq!((h.app.mesh.edges().len(), h.app.mesh.faces().len()), (4, 0), "a face goes alone");
+        assert_eq!((h.app.work.mesh.edges().len(), h.app.work.mesh.faces().len()), (4, 0), "a face goes alone");
         h.key(Key::Z, Modifiers::COMMAND);
         h.clicks(DVec3::new(500.0, 1.0, 0.0), 1);
         h.key(Key::Delete, Modifiers::NONE);
-        assert_eq!((h.app.mesh.edges().len(), h.app.mesh.faces().len()), (3, 0), "an edge takes its face");
+        assert_eq!((h.app.work.mesh.edges().len(), h.app.work.mesh.faces().len()), (3, 0), "an edge takes its face");
         assert!(h.app.selection.is_empty(), "SEL-009");
     }
 
@@ -2214,44 +2640,44 @@ mod tests {
         let mut h = Harness::new();
         ground_rect(&mut h, &[300.0, 600.0]);
         h.key(Key::E, Modifiers::NONE);
-        let before = h.app.mesh.clone();
+        let before = h.app.work.mesh.clone();
         h.path(&[(100.0, 400.0), (300.0, 400.0), (450.0, 400.0), (600.0, 400.0), (900.0, 400.0)]);
-        assert_eq!(h.app.mesh.faces().len(), 1, "both edges erased in one go, the faces merged");
-        assert_eq!(h.app.mesh.edges().len(), 4);
+        assert_eq!(h.app.work.mesh.faces().len(), 1, "both edges erased in one go, the faces merged");
+        assert_eq!(h.app.work.mesh.edges().len(), 4);
         h.key(Key::Z, Modifiers::COMMAND);
-        assert_eq!(h.app.mesh, before, "one undo step restores the exact mesh");
+        assert_eq!(h.app.work.mesh, before, "one undo step restores the exact mesh");
         h.key(Key::Y, Modifiers::COMMAND);
-        assert_eq!(h.app.mesh.faces().len(), 1);
+        assert_eq!(h.app.work.mesh.faces().len(), 1);
         h.key(Key::Z, Modifiers::COMMAND);
         // A click on a face erases nothing.
         h.clicks(DVec3::new(150.0, 400.0, 0.0), 1);
-        assert_eq!(h.app.mesh, before);
+        assert_eq!(h.app.work.mesh, before);
         let Entity::Edge(split) = h.edge((300.0, 0.0), (300.0, 800.0)) else { unreachable!() };
         h.modifiers = Modifiers::SHIFT;
         h.clicks(DVec3::new(300.0, 400.0, 0.0), 1);
-        assert!(h.app.mesh.edges()[split.0].hidden && h.app.mesh.faces().len() == 3, "Shift hides");
+        assert!(h.app.work.mesh.edges()[split.0].hidden && h.app.work.mesh.faces().len() == 3, "Shift hides");
         h.modifiers = Modifiers::NONE;
         h.clicks(DVec3::new(300.0, 400.0, 0.0), 1);
-        assert_eq!(h.app.mesh.edges().len(), 10, "a hidden edge is not picked (ERASE-004)");
+        assert_eq!(h.app.work.mesh.edges().len(), 10, "a hidden edge is not picked (ERASE-004)");
         h.app.unhide_all();
-        assert!(!h.app.mesh.edges()[split.0].hidden, "ERASE-006");
+        assert!(!h.app.work.mesh.edges()[split.0].hidden, "ERASE-006");
         assert_eq!(h.app.steps.names().0, Some("Unhide"));
         h.modifiers = Modifiers::CTRL;
         h.clicks(DVec3::new(300.0, 400.0, 0.0), 1);
-        assert!(h.app.mesh.edges()[split.0].soft, "Ctrl softens");
+        assert!(h.app.work.mesh.edges()[split.0].soft, "Ctrl softens");
         h.modifiers = Modifiers::NONE;
         h.clicks(DVec3::new(300.0, 400.0, 0.0), 1);
-        assert!(h.app.mesh.edges()[split.0].soft, "the plain Eraser does not see softened edges (ERASE-004)");
+        assert!(h.app.work.mesh.edges()[split.0].soft, "the plain Eraser does not see softened edges (ERASE-004)");
         h.modifiers = Modifiers::ALT;
         h.clicks(DVec3::new(300.0, 400.0, 0.0), 1);
-        assert!(!h.app.mesh.edges()[split.0].soft, "Alt unsoftens");
+        assert!(!h.app.work.mesh.edges()[split.0].soft, "Alt unsoftens");
         // Esc drops marked edges.
         h.modifiers = Modifiers::NONE;
         let pos = h.app.to_screen(DVec3::new(600.0, 400.0, 0.0)).unwrap();
         h.button(PointerButton::Primary, pos, true);
         h.key(Key::Escape, Modifiers::NONE);
         h.button(PointerButton::Primary, pos, false);
-        assert_eq!(h.app.mesh.faces().len(), 3);
+        assert_eq!(h.app.work.mesh.faces().len(), 3);
     }
 
     // UNDO-001, UNDO-003, UNDO-005
@@ -2261,17 +2687,17 @@ mod tests {
         h.line();
         h.click_at(DVec3::ZERO);
         h.click_at(DVec3::new(1000.0, 3.0, 0.0));
-        let one = h.app.mesh.clone();
+        let one = h.app.work.mesh.clone();
         h.click_at(DVec3::new(1000.0, 800.0, 0.0));
         assert_eq!(h.app.steps.names(), (Some("Line"), None));
         h.type_text("500");
         h.key(Key::Enter, Modifiers::NONE);
         h.key(Key::Z, Modifiers::COMMAND);
-        assert_eq!(h.app.mesh, one, "the amended segment was one step");
+        assert_eq!(h.app.work.mesh, one, "the amended segment was one step");
         assert_eq!(h.app.line.start, None, "undo ends the line");
         assert_eq!(h.app.steps.names(), (Some("Line"), Some("Line")));
         h.key(Key::Z, Modifiers::COMMAND);
-        assert_eq!(h.app.mesh, Mesh::new());
+        assert_eq!(h.app.work.mesh, Mesh::new());
         assert_eq!(h.app.steps.names().0, None);
         // SEL-009: undo empties the selection.
         h.key(Key::Y, Modifiers::COMMAND);
@@ -2306,7 +2732,7 @@ mod tests {
         ground_rect(&mut h, &[300.0, 600.0]);
         h.key(Key::E, Modifiers::NONE);
         h.path(&[(100.0, 400.0), (900.0, 400.0)]);
-        assert_eq!(h.app.mesh.faces().len(), 1);
+        assert_eq!(h.app.work.mesh.faces().len(), 1);
     }
 
     // SHAPE-001
@@ -2344,15 +2770,15 @@ mod tests {
         assert_eq!(h.app.measurement(), ("Dimensions", "2000,1000".to_owned()));
         h.key(Key::Enter, Modifiers::ALT);
         h.modifiers = Modifiers::NONE;
-        let (lo, hi) = h.app.mesh.bounds().unwrap();
+        let (lo, hi) = h.app.work.mesh.bounds().unwrap();
         assert!(lo.distance(DVec3::new(-1000.0, -500.0, 0.0)) < 1e-6 && hi.distance(DVec3::new(1000.0, 500.0, 0.0)) < 1e-6, "{lo} {hi}");
-        assert_eq!(h.app.mesh.faces().len(), 1);
+        assert_eq!(h.app.work.mesh.faces().len(), 1);
         h.type_text("500,500");
         h.key(Key::Enter, Modifiers::NONE);
         assert_eq!(h.app.steps.names(), (Some("Rectangle"), None));
-        assert!(h.app.mesh.bounds().unwrap().1.distance(DVec3::new(250.0, 250.0, 0.0)) < 1e-6);
+        assert!(h.app.work.mesh.bounds().unwrap().1.distance(DVec3::new(250.0, 250.0, 0.0)) < 1e-6);
         h.key(Key::Z, Modifiers::COMMAND);
-        assert_eq!(h.app.mesh, Mesh::new(), "the amended rectangle was one step");
+        assert_eq!(h.app.work.mesh, Mesh::new(), "the amended rectangle was one step");
     }
 
     // SHAPE-002, SHAPE-009
@@ -2363,25 +2789,25 @@ mod tests {
         h.key(Key::R, Modifiers::NONE);
         h.click_at(DVec3::new(-1000.0, -1000.0, 0.0));
         h.click_at(DVec3::new(1000.0, 1000.0, 0.0));
-        assert_eq!(h.app.mesh.faces().len(), 1);
+        assert_eq!(h.app.work.mesh.faces().len(), 1);
         h.key(Key::C, Modifiers::NONE);
         h.click_at(DVec3::new(30.0, 40.0, 0.0));
         h.click_at(DVec3::new(530.0, 40.0, 0.0));
-        assert_eq!(h.app.mesh.faces().len(), 2);
-        assert!(h.app.mesh.faces().iter().any(|f| f.holes.len() == 1 && f.holes[0].len() == 24));
+        assert_eq!(h.app.work.mesh.faces().len(), 2);
+        assert!(h.app.work.mesh.faces().iter().any(|f| f.holes.len() == 1 && f.holes[0].len() == 24));
         assert_eq!(h.app.steps.names().0, Some("Circle"));
         // A circle started on an upright face lies in its plane.
         let mut h = Harness::front();
         let wall = [(-1000.0, -1000.0), (1000.0, -1000.0), (1000.0, 1000.0), (-1000.0, 1000.0), (-1000.0, -1000.0)];
-        h.app.mesh.add_polyline(&wall.map(|(x, z)| DVec3::new(x, 0.0, z)), None);
+        h.app.work.mesh.add_polyline(&wall.map(|(x, z)| DVec3::new(x, 0.0, z)), None);
         h.app.mesh_changed();
         h.key(Key::C, Modifiers::NONE);
         h.click_at(DVec3::new(30.0, 0.0, 40.0));
         h.click_at(DVec3::new(330.0, 0.0, 40.0));
-        let curve = &h.app.mesh.curves()[0];
+        let curve = &h.app.work.mesh.curves()[0];
         assert!(curve.normal.cross(DVec3::Y).length() < 1e-9, "{curve:?}");
-        assert!(h.app.mesh.vertices().iter().all(|v| v.pos.y.abs() < 1e-6));
-        assert_eq!(h.app.mesh.faces().len(), 2);
+        assert!(h.app.work.mesh.vertices().iter().all(|v| v.pos.y.abs() < 1e-6));
+        assert_eq!(h.app.work.mesh.faces().len(), 2);
     }
 
     // SHAPE-006, INF-011
@@ -2410,27 +2836,27 @@ mod tests {
         h.hover(DVec3::new(-1000.0, 400.0, 0.0));
         assert_eq!(h.app.inference.as_ref().unwrap().kind, Kind::Axis(2));
         h.click_at(DVec3::new(-1000.0, 400.0, 0.0));
-        let c = &h.app.mesh.curves()[0];
+        let c = &h.app.work.mesh.curves()[0];
         assert!(c.normal.cross(DVec3::Z).length() < 1e-9 && (c.sweep - 4.0 * (400.0f64 / 500.0).atan()).abs() < 1e-3, "{c:?}");
-        assert!(h.app.mesh.vertices().iter().all(|v| v.pos.z.abs() < 1e-6));
+        assert!(h.app.work.mesh.vertices().iter().all(|v| v.pos.z.abs() < 1e-6));
     }
 
     /// A 1000 × 800 mm rectangle at the origin and a 1000 mm high box beside it, seen from the iso view.
     fn pushpull_scene(h: &mut Harness) -> Mesh {
         for x in [0.0, 2000.0] {
             let p = [(0.0, 0.0), (1000.0, 0.0), (1000.0, 800.0), (0.0, 800.0), (0.0, 0.0)];
-            h.app.mesh.add_polyline(&p.map(|(a, b)| DVec3::new(x + a, b, 0.0)), None);
+            h.app.work.mesh.add_polyline(&p.map(|(a, b)| DVec3::new(x + a, b, 0.0)), None);
         }
-        assert!(h.app.mesh.push_pull(sketchy_core::mesh::FaceId(1), 1000.0, false));
+        assert!(h.app.work.mesh.push_pull(sketchy_core::mesh::FaceId(1), 1000.0, false));
         h.app.mesh_changed();
         h.app.run(Action::ZoomExtents);
         h.frame(vec![]);
         h.key(Key::P, Modifiers::NONE);
-        h.app.mesh.clone()
+        h.app.work.mesh.clone()
     }
 
     fn has_vertex(h: &Harness, p: DVec3) -> bool {
-        h.app.mesh.vertices().iter().any(|v| v.pos.distance(p) < 1e-6)
+        h.app.work.mesh.vertices().iter().any(|v| v.pos.distance(p) < 1e-6)
     }
 
     // PUSH-001
@@ -2455,7 +2881,7 @@ mod tests {
         h.click_at(DVec3::new(500.0, 400.0, 0.0));
         assert!(h.app.hint().starts_with("Move to push or pull"));
         h.key(Key::Escape, Modifiers::NONE);
-        assert_eq!(h.app.mesh, before, "PUSH-010");
+        assert_eq!(h.app.work.mesh, before, "PUSH-010");
         h.click_at(DVec3::new(500.0, 400.0, 0.0));
         // On the box's front face, level with the point under the cursor.
         h.hover(DVec3::new(2500.0, 0.0, 600.0));
@@ -2464,15 +2890,15 @@ mod tests {
         h.hover(DVec3::new(2000.0, 0.0, 1000.0));
         assert_eq!(h.app.inference.as_ref().unwrap().kind, Kind::Endpoint);
         assert_eq!(h.app.measurement(), ("Distance", "1000 mm".to_owned()));
-        assert_eq!(h.app.mesh, before, "the preview leaves the model alone");
+        assert_eq!(h.app.work.mesh, before, "the preview leaves the model alone");
         h.click_at(DVec3::new(2000.0, 0.0, 1000.0));
-        assert!(has_vertex(&h, DVec3::new(0.0, 0.0, 1000.0)) && h.app.mesh.faces().len() == 12);
+        assert!(has_vertex(&h, DVec3::new(0.0, 0.0, 1000.0)) && h.app.work.mesh.faces().len() == 12);
         h.type_text("1500");
         h.key(Key::Enter, Modifiers::NONE);
         assert!(has_vertex(&h, DVec3::new(0.0, 0.0, 1500.0)) && !has_vertex(&h, DVec3::new(0.0, 0.0, 1000.0)));
         assert_eq!(h.app.steps.names(), (Some("Push/Pull"), None));
         h.key(Key::Z, Modifiers::COMMAND);
-        assert_eq!(h.app.mesh, before, "the amended push was one step");
+        assert_eq!(h.app.work.mesh, before, "the amended push was one step");
     }
 
     // PUSH-002, PUSH-006
@@ -2488,8 +2914,8 @@ mod tests {
         // Dragged up from the box's top, released level with nothing in particular.
         let (from, to) = (h.app.to_screen(DVec3::new(2500.0, 400.0, 1000.0)).unwrap(), h.app.to_screen(DVec3::new(2500.0, 400.0, 1400.0)).unwrap());
         h.drag(PointerButton::Primary, from, to);
-        assert_eq!(h.app.mesh.faces().len(), before.faces().len() + 5, "the top stays, with a new top and four sides");
-        assert!((h.app.mesh.bounds().unwrap().1.z - 1400.0).abs() < 1.0);
+        assert_eq!(h.app.work.mesh.faces().len(), before.faces().len() + 5, "the top stays, with a new top and four sides");
+        assert!((h.app.work.mesh.bounds().unwrap().1.z - 1400.0).abs() < 1.0);
         h.modifiers = Modifiers::CTRL;
         h.frame(vec![]);
         h.modifiers = Modifiers::NONE;
@@ -2505,16 +2931,16 @@ mod tests {
         h.click_at(DVec3::new(2500.0, 400.0, 1000.0));
         h.type_text("300");
         h.key(Key::Enter, Modifiers::NONE);
-        assert_eq!(h.app.mesh.bounds().unwrap().1.z, 1300.0);
+        assert_eq!(h.app.work.mesh.bounds().unwrap().1.z, 1300.0);
         h.clicks(DVec3::new(500.0, 400.0, 0.0), 2);
         assert!(has_vertex(&h, DVec3::new(0.0, 0.0, 300.0)), "the rectangle is pulled 300 mm too");
-        assert_eq!(h.app.mesh.faces().len(), 12);
+        assert_eq!(h.app.work.mesh.faces().len(), 12);
         h.key(Key::Z, Modifiers::COMMAND);
-        assert!(!has_vertex(&h, DVec3::new(0.0, 0.0, 300.0)) && h.app.mesh.bounds().unwrap().1.z == 1300.0, "one step");
+        assert!(!has_vertex(&h, DVec3::new(0.0, 0.0, 300.0)) && h.app.work.mesh.bounds().unwrap().1.z == 1300.0, "one step");
     }
 
     fn near(h: &Harness, p: DVec3) -> bool {
-        h.app.mesh.vertices().iter().any(|v| v.pos.distance(p) < 1e-6)
+        h.app.work.mesh.vertices().iter().any(|v| v.pos.distance(p) < 1e-6)
     }
 
     /// Taps the copy modifier: pressed and released alone.
@@ -2551,32 +2977,32 @@ mod tests {
     fn xform_004_moving_an_edge_or_vertex_stretches_the_face() {
         let mut h = Harness::new();
         ground_rect(&mut h, &[]);
-        let before = h.app.mesh.clone();
+        let before = h.app.work.mesh.clone();
         h.key(Key::M, Modifiers::NONE);
         // The right edge, picked at its midpoint, moved along the red axis.
         h.click_at(DVec3::new(1000.0, 400.0, 0.0));
         assert!(h.app.hint().starts_with("Pick destination"));
         h.hover(DVec3::new(1500.0, 400.0, 0.0));
-        assert!(!h.app.mover.preview(&h.app.mesh).is_empty() && h.app.mesh == before, "a preview only");
+        assert!(h.app.mover.pending().is_some() && h.app.work.mesh == before, "a preview only");
         h.key(Key::Escape, Modifiers::NONE);
-        assert_eq!(h.app.mesh, before, "XFORM-012");
+        assert_eq!(h.app.work.mesh, before, "XFORM-012");
         h.click_at(DVec3::new(1000.0, 400.0, 0.0));
         h.click_at(DVec3::new(1500.0, 400.0, 0.0));
-        assert_eq!(h.app.mesh.faces().len(), 1);
-        assert!((h.app.mesh.bounds().unwrap().1.x - 1500.0).abs() < 0.01, "a cursor position is only so exact");
+        assert_eq!(h.app.work.mesh.faces().len(), 1);
+        assert!((h.app.work.mesh.bounds().unwrap().1.x - 1500.0).abs() < 0.01, "a cursor position is only so exact");
         h.type_text("300");
         h.key(Key::Enter, Modifiers::NONE);
-        assert!((h.app.mesh.bounds().unwrap().1.x - 1300.0).abs() < 1e-6, "the typed distance redoes the move");
+        assert!((h.app.work.mesh.bounds().unwrap().1.x - 1300.0).abs() < 1e-6, "the typed distance redoes the move");
         assert_eq!(h.app.steps.names(), (Some("Move"), None));
         h.key(Key::Z, Modifiers::COMMAND);
-        assert_eq!(h.app.mesh, before, "one step");
+        assert_eq!(h.app.work.mesh, before, "one step");
         // A corner, picked at its endpoint, moved 200 mm along the green axis by a typed distance.
         h.click_at(DVec3::new(1000.0, 800.0, 0.0));
         h.hover(DVec3::new(1000.0, 1000.0, 0.0));
         h.type_text("200");
         h.key(Key::Enter, Modifiers::NONE);
         assert!(near(&h, DVec3::new(1000.0, 1000.0, 0.0)) && near(&h, DVec3::new(1000.0, 0.0, 0.0)));
-        assert_eq!(h.app.mesh.faces().len(), 1);
+        assert_eq!(h.app.work.mesh.faces().len(), 1);
     }
 
     // XFORM-003
@@ -2584,14 +3010,14 @@ mod tests {
     fn xform_003_a_bending_move_is_refused_until_auto_fold() {
         let mut h = Harness::new();
         pushpull_scene(&mut h);
-        let before = h.app.mesh.clone();
+        let before = h.app.work.mesh.clone();
         h.key(Key::M, Modifiers::NONE);
         h.click_at(DVec3::new(3000.0, 800.0, 1000.0));
         h.key(Key::ArrowUp, Modifiers::NONE);
         h.hover(DVec3::new(3000.0, 800.0, 1300.0));
         h.type_text("300");
         h.key(Key::Enter, Modifiers::NONE);
-        assert_eq!(h.app.mesh, before);
+        assert_eq!(h.app.work.mesh, before);
         assert_eq!(h.app.hint(), BENT);
         assert!(h.app.mover.from().is_some(), "the move goes on");
         h.modifiers = if cfg!(target_os = "macos") { Modifiers::MAC_CMD } else { Modifiers::ALT };
@@ -2602,7 +3028,7 @@ mod tests {
         h.type_text("300");
         h.key(Key::Enter, Modifiers::NONE);
         assert!(near(&h, DVec3::new(3000.0, 800.0, 1300.0)));
-        assert_eq!(h.app.mesh.faces().len(), before.faces().len() + 1, "the top folds in two");
+        assert_eq!(h.app.work.mesh.faces().len(), before.faces().len() + 1, "the top folds in two");
         assert_ne!(h.app.hint(), BENT);
     }
 
@@ -2636,7 +3062,7 @@ mod tests {
     fn xform_007_a_copy_then_5x_and_slash_5() {
         let mut h = Harness::new();
         ground_rect(&mut h, &[]);
-        let before = h.app.mesh.clone();
+        let before = h.app.work.mesh.clone();
         h.key(Key::M, Modifiers::NONE);
         h.key(Key::A, Modifiers::COMMAND);
         tap_copy(&mut h);
@@ -2644,16 +3070,16 @@ mod tests {
         h.hover(DVec3::new(1500.0, 0.0, 0.0));
         h.type_text("1500");
         h.key(Key::Enter, Modifiers::NONE);
-        assert_eq!(h.app.mesh.faces().len(), 2, "the copy leaves the original");
+        assert_eq!(h.app.work.mesh.faces().len(), 2, "the copy leaves the original");
         h.type_text("5x");
         h.key(Key::Enter, Modifiers::NONE);
-        assert_eq!(h.app.mesh.faces().len(), 6);
+        assert_eq!(h.app.work.mesh.faces().len(), 6);
         assert!(near(&h, DVec3::new(7500.0, 0.0, 0.0)));
         h.type_text("/5");
         h.key(Key::Enter, Modifiers::NONE);
         assert!([300.0, 600.0, 900.0, 1200.0, 1500.0].iter().all(|&x| near(&h, DVec3::new(x, 0.0, 0.0))) && !near(&h, DVec3::new(7500.0, 0.0, 0.0)));
         h.key(Key::Z, Modifiers::COMMAND);
-        assert_eq!(h.app.mesh, before, "the copy and its arrays are one step");
+        assert_eq!(h.app.work.mesh, before, "the copy and its arrays are one step");
         assert!(h.app.mover.copy, "copying stays on");
     }
 
@@ -2694,26 +3120,294 @@ mod tests {
         assert!(h.app.hint().starts_with("Move to scale"));
         h.type_text("2");
         h.key(Key::Enter, Modifiers::NONE);
-        assert_eq!(h.app.mesh.bounds().unwrap(), (DVec3::ZERO, DVec3::new(2000.0, 1600.0, 0.0)), "about the opposite corner");
+        assert_eq!(h.app.work.mesh.bounds().unwrap(), (DVec3::ZERO, DVec3::new(2000.0, 1600.0, 0.0)), "about the opposite corner");
         h.type_text("1.5m");
         h.key(Key::Enter, Modifiers::NONE);
-        assert!((h.app.mesh.bounds().unwrap().1.length() - 1500.0).abs() < 1e-6, "the diagonal is 1.5 m");
+        assert!((h.app.work.mesh.bounds().unwrap().1.length() - 1500.0).abs() < 1e-6, "the diagonal is 1.5 m");
         assert_eq!(h.app.steps.names(), (Some("Scale"), None));
         // A click on the fixed corner, a factor of zero, changes nothing.
         let mut h = Harness::new();
         ground_rect(&mut h, &[]);
-        let before = h.app.mesh.clone();
+        let before = h.app.work.mesh.clone();
         h.key(Key::S, Modifiers::NONE);
         h.click_at(DVec3::new(500.0, 400.0, 0.0));
         h.click_at(DVec3::new(1000.0, 800.0, 0.0));
         h.click_at(DVec3::ZERO);
-        assert_eq!(h.app.mesh, before);
+        assert_eq!(h.app.work.mesh, before);
         h.key(Key::Escape, Modifiers::NONE);
         // Ctrl held scales about the centre; Shift held makes an edge grip scale uniformly.
         h.modifiers = if cfg!(target_os = "macos") { Modifiers::ALT } else { Modifiers::CTRL } | Modifiers::SHIFT;
         h.click_at(DVec3::new(1000.0, 400.0, 0.0));
         h.type_text("2");
         h.key(Key::Enter, Modifiers::NONE);
-        assert_eq!(h.app.mesh.bounds().unwrap(), (DVec3::new(-500.0, -400.0, 0.0), DVec3::new(1500.0, 1200.0, 0.0)));
+        assert_eq!(h.app.work.mesh.bounds().unwrap(), (DVec3::new(-500.0, -400.0, 0.0), DVec3::new(1500.0, 1200.0, 0.0)));
+    }
+
+    /// A 1000 x 800 face on the ground, seen from above, made into a group or a component.
+    fn grouped(h: &mut Harness, group: bool) {
+        ground_rect(h, &[]);
+        h.app.select_all();
+        h.app.make(if group { "Group".into() } else { "Component#1".into() }, group);
+        h.frame(vec![]);
+    }
+
+    /// Taps Ctrl on its own (XFORM-006).
+    fn tap_ctrl(h: &mut Harness) {
+        h.modifiers = Modifiers::CTRL;
+        h.frame(vec![]);
+        h.modifiers = Modifiers::NONE;
+        h.frame(vec![]);
+    }
+
+    // GRP-001, GRP-012
+    #[test]
+    fn grp_001_g_names_a_component_made_of_the_selection() {
+        let mut h = Harness::new();
+        ground_rect(&mut h, &[]);
+        assert_eq!(find("Make Component").3, Some(Action::MakeComponent));
+        h.key(Key::G, Modifiers::NONE);
+        assert_eq!(h.app.naming, None, "nothing selected, nothing to make");
+        h.key(Key::A, Modifiers::COMMAND);
+        h.key(Key::G, Modifiers::NONE);
+        assert_eq!(h.app.naming.as_deref(), Some("Component#1"));
+        h.frame(vec![]);
+        h.key(Key::Enter, Modifiers::NONE);
+        h.frame(vec![]);
+        assert_eq!(h.app.naming, None);
+        assert_eq!(h.app.work.instances.len(), 1);
+        assert!(h.app.work.mesh.edges().is_empty(), "the selection moved into the component");
+        assert_eq!(h.app.selection, Selection::from([Entity::Instance(0)]));
+        assert_eq!(h.app.entity_info(), "Component (1 in model)\nDefinition Component#1");
+        assert_eq!(h.app.steps.names().0, Some("Make Component"));
+        h.key(Key::Z, Modifiers::COMMAND);
+        h.key(Key::A, Modifiers::COMMAND);
+        h.key(Key::G, Modifiers::NONE);
+        assert_eq!(h.app.naming.as_deref(), Some("Component#1"), "the name an undo took away is free again");
+        h.frame(vec![]);
+        h.key(Key::Escape, Modifiers::NONE);
+        assert_eq!((h.app.naming.clone(), h.app.work.instances.len()), (None, 0), "Esc cancels");
+    }
+
+    // GRP-003
+    #[test]
+    fn grp_003_a_line_across_a_group_leaves_it_whole() {
+        let mut h = Harness::new();
+        grouped(&mut h, true);
+        let d = h.app.work.instances[0].def;
+        let mesh = h.app.model.defs[d].mesh.clone();
+        h.key(Key::L, Modifiers::NONE);
+        h.click_at(DVec3::new(-200.0, 400.0, 0.0));
+        h.click_at(DVec3::new(1200.0, 300.0, 0.0));
+        h.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(h.app.work.mesh.edges().len(), 1);
+        assert_eq!(h.app.model.defs[d].mesh, mesh);
+    }
+
+    // GRP-013
+    #[test]
+    fn grp_013_an_undo_outside_the_open_group_closes_it() {
+        let mut h = Harness::new();
+        grouped(&mut h, true);
+        h.key(Key::M, Modifiers::NONE);
+        tap_ctrl(&mut h);
+        h.click_at(DVec3::ZERO);
+        h.click_at(DVec3::new(2000.0, 0.0, 0.0));
+        h.app.selection = Selection::from([Entity::Instance(0)]);
+        h.key(Key::Delete, Modifiers::NONE);
+        h.app.enter(0);
+        let copy = h.app.work.clone();
+        h.key(Key::L, Modifiers::NONE);
+        h.click_at(DVec3::new(2500.0, -200.0, 0.0));
+        h.click_at(DVec3::new(2500.0, 1000.0, 0.0));
+        h.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!((h.app.path.clone(), h.app.work.mesh.faces().len()), (vec![0], copy.mesh.faces().len()), "an edit inside it stays inside");
+        h.key(Key::Z, Modifiers::COMMAND);
+        assert!(h.app.path.is_empty(), "the erase put the first group back at the open group's index");
+        assert_eq!(h.app.work.instances.len(), 2);
+    }
+
+    // GRP-002, GRP-012, GRP-013
+    #[test]
+    fn grp_002_make_group_from_what_a_right_click_selects_and_undo_it() {
+        let mut h = Harness::new();
+        ground_rect(&mut h, &[]);
+        let before = h.app.work.mesh.clone();
+        let pos = h.app.to_screen(DVec3::new(500.0, 400.0, 0.0)).expect("in view");
+        h.button(PointerButton::Secondary, pos, true);
+        h.button(PointerButton::Secondary, pos, false);
+        assert_eq!(h.app.selection, Selection::from([FACE]), "a right-click selects what is under it");
+        h.app.select_all();
+        h.app.make("Group".into(), true);
+        assert_eq!(h.app.entity_info(), "Group\nName Group");
+        assert_eq!(h.app.outline(), [(vec![0], "Group".to_owned())]);
+        h.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!((&h.app.work.mesh, h.app.work.instances.len()), (&before, 0), "one step");
+        h.app.undo(true);
+        assert_eq!(h.app.work.instances.len(), 1);
+    }
+
+    // GRP-004
+    #[test]
+    fn grp_004_clicks_and_boxes_pick_whole_instances() {
+        let mut h = Harness::new();
+        grouped(&mut h, true);
+        let one = Selection::from([Entity::Instance(0)]);
+        h.key(Key::T, Modifiers::COMMAND);
+        h.clicks(DVec3::new(500.0, 1.0, 0.0), 1);
+        assert_eq!(h.app.selection, one, "an edge in the group picks the group");
+        h.key(Key::T, Modifiers::COMMAND);
+        h.path(&[(-100.0, -100.0), (1100.0, 900.0)]);
+        assert_eq!(h.app.selection, one, "a window around it");
+        h.path(&[(-100.0, -100.0), (500.0, 900.0)]);
+        assert!(h.app.selection.is_empty(), "a window around half of it");
+        h.path(&[(500.0, 900.0), (-100.0, -100.0)]);
+        assert_eq!(h.app.selection, one, "a crossing box over half of it");
+        h.key(Key::T, Modifiers::COMMAND);
+        h.key(Key::A, Modifiers::COMMAND);
+        assert_eq!(h.app.selection, one);
+        h.key(Key::Delete, Modifiers::NONE);
+        assert!(h.app.work.instances.is_empty());
+    }
+
+    // GRP-003, GRP-005
+    #[test]
+    fn grp_005_double_click_opens_a_group_and_esc_or_a_click_outside_closes_it() {
+        let mut h = Harness::new();
+        grouped(&mut h, true);
+        let d = h.app.work.instances[0].def;
+        h.clicks(DVec3::new(500.0, 400.0, 0.0), 2);
+        assert_eq!(h.app.path, [0]);
+        assert_eq!(h.app.work.mesh.faces().len(), 1, "the group's geometry is being edited");
+        h.key(Key::L, Modifiers::NONE);
+        h.click_at(DVec3::new(500.0, -200.0, 0.0));
+        h.click_at(DVec3::new(500.0, 1000.0, 0.0));
+        assert_eq!(h.app.model.defs[d].mesh.faces().len(), 2, "the line split the group's face");
+        assert!(h.app.model.defs[ROOT].mesh.edges().is_empty(), "and nothing outside it");
+        h.click_at(DVec3::new(2000.0, 2000.0, 0.0));
+        h.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(h.app.path, [0], "Esc first ends the line under way");
+        h.key(Key::Escape, Modifiers::NONE);
+        assert!(h.app.path.is_empty());
+        h.key(Key::Space, Modifiers::NONE);
+        h.clicks(DVec3::new(200.0, 400.0, 0.0), 2);
+        assert_eq!(h.app.path, [0]);
+        h.clicks(DVec3::new(1500.0, 1200.0, 0.0), 1);
+        assert!(h.app.path.is_empty(), "a click outside closes it");
+    }
+
+    // GRP-006, GRP-009, SEL-009
+    #[test]
+    fn grp_006_editing_one_component_changes_all_but_a_copied_group_goes_its_own_way() {
+        for group in [false, true] {
+            let mut h = Harness::new();
+            grouped(&mut h, group);
+            h.key(Key::M, Modifiers::NONE);
+            tap_ctrl(&mut h);
+            h.click_at(DVec3::ZERO);
+            h.click_at(DVec3::new(2000.0, 0.0, 0.0));
+            assert_eq!(h.app.work.instances.len(), 2);
+            assert_eq!(h.app.work.instances[0].def, h.app.work.instances[1].def);
+            assert_eq!(h.app.selection, Selection::from([Entity::Instance(1)]), "the copy is selected");
+            h.app.enter(1);
+            h.key(Key::L, Modifiers::NONE);
+            h.click_at(DVec3::new(2500.0, -200.0, 0.0));
+            h.click_at(DVec3::new(2500.0, 1000.0, 0.0));
+            h.key(Key::Escape, Modifiers::NONE);
+            h.key(Key::Escape, Modifiers::NONE);
+            let m = &h.app.model;
+            let faces: Vec<usize> = m.defs[ROOT].instances.iter().map(|i| m.defs[i.def].mesh.faces().len()).collect();
+            assert_eq!(faces, if group { [1, 2] } else { [2, 2] }, "group: {group}");
+        }
+    }
+
+    // GRP-009, SEL-009, UNDO-002
+    #[test]
+    fn grp_009_move_and_scale_change_a_selected_instance_and_keep_it_selected() {
+        let mut h = Harness::new();
+        grouped(&mut h, true);
+        let d = h.app.work.instances[0].def;
+        let mesh = h.app.model.defs[d].mesh.clone();
+        let one = Selection::from([Entity::Instance(0)]);
+        h.key(Key::M, Modifiers::NONE);
+        h.click_at(DVec3::ZERO);
+        h.hover(DVec3::new(800.0, 0.0, 0.0));
+        h.type_text("700");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert!(h.app.work.instances[0].transform.abs_diff_eq(DAffine3::from_translation(DVec3::new(700.0, 0.0, 0.0)), 1e-9));
+        assert_eq!(h.app.selection, one);
+        h.key(Key::S, Modifiers::NONE);
+        h.click_at(DVec3::new(1700.0, 800.0, 0.0));
+        h.type_text("2");
+        h.key(Key::Enter, Modifiers::NONE);
+        let scaled = DAffine3::from_translation(DVec3::new(700.0, 0.0, 0.0)) * DAffine3::from_scale(DVec3::splat(2.0));
+        assert!(h.app.work.instances[0].transform.abs_diff_eq(scaled, 1e-9), "{:?}", h.app.work.instances[0].transform);
+        assert_eq!(h.app.model.defs[d].mesh, mesh, "the mesh is untouched");
+        assert_eq!(h.app.selection, one);
+        h.key(Key::Z, Modifiers::COMMAND);
+        h.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!(h.app.work.instances[0].transform, DAffine3::IDENTITY);
+    }
+
+    // SEL-009
+    #[test]
+    fn sel_009_a_transform_keeps_the_selection_where_it_went() {
+        let mut h = Harness::new();
+        ground_rect(&mut h, &[]);
+        h.key(Key::A, Modifiers::COMMAND);
+        h.key(Key::M, Modifiers::NONE);
+        h.click_at(DVec3::ZERO);
+        h.hover(DVec3::new(500.0, 0.0, 0.0));
+        h.type_text("2000");
+        h.key(Key::Enter, Modifiers::NONE);
+        let m = &h.app.work.mesh;
+        assert_eq!(h.app.selection.len(), 5);
+        assert!(h.app.selection.iter().all(|e| match *e {
+            Entity::Edge(x) => m.edges()[x.0].ends.iter().all(|&v| m.pos(v).x >= 2000.0),
+            _ => true,
+        }));
+    }
+
+    // GRP-007, GRP-008
+    #[test]
+    fn grp_008_make_unique_and_explode_the_selected_instances() {
+        let mut h = Harness::new();
+        grouped(&mut h, false);
+        let up = DAffine3::from_translation(DVec3::new(0.0, 0.0, 1000.0));
+        h.app.work.transform(&Items { instances: vec![0], ..Default::default() }, &[up], true, false).unwrap();
+        h.app.mesh_changed();
+        h.app.selection = Selection::from([Entity::Instance(1)]);
+        h.app.make_unique();
+        assert_eq!(h.app.steps.names().0, Some("Make Unique"));
+        assert_ne!(h.app.work.instances[0].def, h.app.work.instances[1].def);
+        h.app.selection = Selection::from([Entity::Instance(0), Entity::Instance(1)]);
+        h.app.explode();
+        assert!(h.app.work.instances.is_empty());
+        assert_eq!(h.app.work.mesh.faces().len(), 2);
+    }
+
+    // GRP-010
+    #[test]
+    fn grp_010_tools_snap_to_points_in_groups() {
+        let mut h = Harness::new();
+        grouped(&mut h, true);
+        h.app.work.instances[0].transform = DAffine3::from_translation(DVec3::new(3000.0, 0.0, 0.0));
+        h.app.mesh_changed();
+        h.key(Key::L, Modifiers::NONE);
+        h.hover(DVec3::new(3003.0, 2.0, 0.0));
+        let inf = h.app.inference.clone().expect("inferred");
+        assert_eq!((inf.kind, inf.point), (Kind::Endpoint, DVec3::new(3000.0, 0.0, 0.0)));
+    }
+
+    // GRP-011
+    #[test]
+    fn grp_011_the_outliner_shows_nesting_and_selects() {
+        let mut h = Harness::new();
+        grouped(&mut h, false);
+        h.app.make("Group".into(), true);
+        assert_eq!(h.app.outline(), [(vec![0], "Group".to_owned()), (vec![0, 0], "<Component#1>".to_owned())]);
+        h.app.outliner_select(&[0, 0]);
+        assert_eq!((h.app.path.clone(), h.app.selection.clone()), (vec![0], Selection::from([Entity::Instance(0)])));
+        h.app.outliner_select(&[0]);
+        assert_eq!((h.app.path.clone(), h.app.selection.clone()), (vec![], Selection::from([Entity::Instance(0)])));
     }
 }

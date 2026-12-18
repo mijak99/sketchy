@@ -130,10 +130,14 @@ Hovering an edge or point for a moment makes it the reference for parallel, perp
 
 ## Groups and components
 
-- G makes a component from the selection; the context menu also offers Make Group.
-- Double-click enters a group or component for editing. Everything outside it fades, and Esc or a click outside leaves.
-- Editing one instance of a component changes them all; Make Unique on the context menu splits one off.
-- The Outliner lists the nesting of groups and components and selects them.
+- G (or Edit > Make Component...) opens the Create Component dialog for the selection: a Definition name, `Component#1` and so on, then Create or Cancel. The context menu and the Edit menu also offer Make Group, which asks nothing. Either selects what it made.
+- A click picks a whole group or component, and a window or crossing box picks it as it picks a face. A selected group or component shows its box, along its own axes, in blue.
+- Double-click, or Edit Group / Edit Component on the context menu, opens a group or component for editing. Everything outside it fades. Esc with no operation under way, Edit > Close Group/Component, or a click outside leaves, back to the context holding what was clicked.
+- Editing one instance of a component changes them all; Make Unique on the context menu splits one off. A copied group goes its own way once opened.
+- Move, Rotate and Scale move a whole group or component, and keep it selected.
+- Explode on the context menu puts a group's or component's contents back in the context holding it.
+- The Outliner lists the nesting of groups and components, a group by its name and a component by its definition's name in angle brackets, and a click selects one.
+- Entity Info names the selected group, or the selected component's definition with how many instances it has.
 
 ## Tags, scenes and sections
 
@@ -143,7 +147,7 @@ Hovering an edge or point for a moment makes it the reference for parallel, perp
 
 ## Context menu
 
-Right-click shows the commands for what is under the cursor or selected: Erase, Hide, Edit Group / Edit Component, Make Unique, Make Group, Make Component, Explode, Reverse Faces, Intersect Faces, Soften/Smooth Edges, Zoom Selection, Entity Info, and Export Section as DXF on a section plane.
+Right-click selects what is under the cursor unless it is selected already, then shows the commands for the selection: Erase, Hide, Edit Group / Edit Component, Make Unique, Make Group, Make Component, Explode, Reverse Faces, Intersect Faces, Soften/Smooth Edges, Zoom Selection, Entity Info, and Export Section as DXF on a section plane.
 
 ## States
 

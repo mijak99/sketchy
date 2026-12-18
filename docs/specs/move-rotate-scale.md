@@ -6,7 +6,7 @@ code: XFORM
 
 Purpose: the user moves, copies, rotates and scales geometry with SketchUp's Move, Rotate and Scale tools: the same clicks, modifier keys and typed values ([modeler-ux.md](../design/modeler-ux.md)).
 
-What a tool transforms is the selection or, with nothing selected, the entity under the cursor when the operation starts: for Move a vertex under the cursor (an endpoint inference), else the edge or face under it.
+What a tool transforms is the selection or, with nothing selected, the entity under the cursor when the operation starts: for Move a vertex under the cursor (an endpoint inference), else the edge, face, group or component under it. Groups and components are transformed whole ([groups-components.md](groups-components.md), GRP-009).
 
 ## Requirements
 

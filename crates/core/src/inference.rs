@@ -1,6 +1,6 @@
 //! The inference engine: turns the cursor into a precise point (spec: inference.md, design: interaction.md).
 
-use glam::{DVec2, DVec3};
+use glam::{DAffine3, DVec2, DVec3};
 
 use crate::bvh::{Bvh, line_hits_box};
 use crate::camera::Camera;
@@ -145,6 +145,41 @@ impl MeshIndex {
     }
 }
 
+/// A mesh with its index, placed in the model by `transform` (GRP-010).
+#[derive(Clone, Copy, Debug)]
+pub struct Placed<'a> {
+    pub mesh: &'a Mesh,
+    pub index: &'a MeshIndex,
+    pub transform: DAffine3,
+}
+
+impl<'a> Placed<'a> {
+    /// A mesh at the model's origin.
+    pub fn new(mesh: &'a Mesh, index: &'a MeshIndex) -> Self {
+        Self { mesh, index, transform: DAffine3::IDENTITY }
+    }
+
+    fn pos(&self, v: crate::mesh::VertexId) -> DVec3 {
+        self.transform.transform_point3(self.mesh.pos(v))
+    }
+
+    /// Face `f`'s normal in the model.
+    fn normal(&self, f: FaceId) -> DVec3 {
+        (self.transform.matrix3.inverse().transpose() * self.mesh.faces()[f.0].normal).normalize()
+    }
+
+    /// The model-aligned box holding the box `lo`..`hi` of the mesh.
+    fn model_box(&self, lo: DVec3, hi: DVec3) -> (DVec3, DVec3) {
+        let m = self.transform.matrix3;
+        let half = DVec3::new(m.row(0).abs().dot((hi - lo) / 2.0), m.row(1).abs().dot((hi - lo) / 2.0), m.row(2).abs().dot((hi - lo) / 2.0));
+        let c = self.transform.transform_point3((lo + hi) / 2.0);
+        (c - half, c + half)
+    }
+}
+
+/// An edge of one of the placed meshes: the mesh's position in the list, and the edge.
+type PlacedEdge = (usize, EdgeId);
+
 /// An edge hovered as the reference for parallel and perpendicular inferences.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct RefEdge {
@@ -179,8 +214,9 @@ pub struct Engine {
 
 /// What lies under the cursor.
 struct Scene<'a> {
-    mesh: &'a Mesh,
-    index: &'a MeshIndex,
+    parts: &'a [Placed<'a>],
+    /// Each part's transform from the model back to its mesh.
+    inverse: Vec<DAffine3>,
     probe: &'a Probe<'a>,
     o: DVec3,
     d: DVec3,
@@ -189,33 +225,43 @@ struct Scene<'a> {
 }
 
 impl<'a> Scene<'a> {
-    fn new(mesh: &'a Mesh, index: &'a MeshIndex, probe: &'a Probe<'a>) -> Self {
+    fn new(parts: &'a [Placed<'a>], probe: &'a Probe<'a>) -> Self {
         let (o, d) = probe.camera.ray(probe.ndc, probe.aspect);
         let t0 = if probe.camera.perspective { 0.0 } else { f64::NEG_INFINITY };
-        Scene { mesh, index, probe, o, d, t0 }
+        let inverse = parts.iter().map(|p| p.transform.inverse()).collect();
+        Scene { parts, inverse, probe, o, d, t0 }
     }
 
-    fn ends(&self, e: EdgeId) -> [DVec3; 2] {
-        self.mesh.edges()[e.0].ends.map(|v| self.mesh.pos(v))
+    fn ends(&self, (k, e): PlacedEdge) -> [DVec3; 2] {
+        let p = &self.parts[k];
+        p.mesh.edges()[e.0].ends.map(|v| p.pos(v))
     }
 
-    /// The nearest face the ray hits, and where.
-    fn face_hit(&self) -> Option<(FaceId, DVec3)> {
-        let (o, d, t0) = (self.o, self.d, self.t0);
-        let mut best: Option<(f64, FaceId)> = None;
+    /// The line o + t·d in part `k`'s coordinates, with the same parameter t.
+    fn local(&self, k: usize, o: DVec3, d: DVec3) -> (DVec3, DVec3) {
+        (self.inverse[k].transform_point3(o), self.inverse[k].transform_vector3(d))
+    }
+
+    /// The nearest face the ray hits, its part and where.
+    fn face_hit(&self) -> Option<((usize, FaceId), DVec3)> {
+        let t0 = self.t0;
+        let mut best: Option<(f64, (usize, FaceId))> = None;
         let pad = DVec3::splat(TOLERANCE);
-        self.index.faces.query(
-            |lo, hi| line_hits_box(o, d, lo - pad, hi + pad, t0, f64::INFINITY),
-            |f| {
-                if let Some(t) = ray_face(self.mesh, FaceId(f), o, d)
-                    && t >= t0
-                    && best.is_none_or(|(bt, _)| t < bt)
-                {
-                    best = Some((t, FaceId(f)));
-                }
-            },
-        );
-        best.map(|(t, f)| (f, o + d * t))
+        for (k, part) in self.parts.iter().enumerate() {
+            let (o, d) = self.local(k, self.o, self.d);
+            part.index.faces.query(
+                |lo, hi| line_hits_box(o, d, lo - pad, hi + pad, t0, f64::INFINITY),
+                |f| {
+                    if let Some(t) = ray_face(part.mesh, FaceId(f), o, d)
+                        && t >= t0
+                        && best.is_none_or(|(bt, _)| t < bt)
+                    {
+                        best = Some((t, (k, FaceId(f))));
+                    }
+                },
+            );
+        }
+        best.map(|(t, f)| (f, self.o + self.d * t))
     }
 
     /// Whether a face hides `p` from the camera.
@@ -225,31 +271,37 @@ impl<'a> Scene<'a> {
         let v = p - o;
         let pad = DVec3::splat(TOLERANCE);
         let mut hidden = false;
-        self.index.faces.query(
-            |lo, hi| line_hits_box(o, v, lo - pad, hi + pad, 0.0, 1.0),
-            |f| {
-                hidden |= ray_face(self.mesh, FaceId(f), o, v)
-                    .is_some_and(|t| t > 0.0 && t < 1.0 && (o + v * t).distance(p) > TOLERANCE);
-            },
-        );
+        for (k, part) in self.parts.iter().enumerate() {
+            let (lo_o, lo_v) = self.local(k, o, v);
+            part.index.faces.query(
+                |lo, hi| line_hits_box(lo_o, lo_v, lo - pad, hi + pad, 0.0, 1.0),
+                |f| {
+                    hidden |= ray_face(part.mesh, FaceId(f), lo_o, lo_v)
+                        .is_some_and(|t| t > 0.0 && t < 1.0 && (o + v * t).distance(p) > TOLERANCE);
+                },
+            );
+        }
         hidden
     }
 
     /// Edges whose boxes come within the cursor's radius.
-    fn near_edges(&self) -> Vec<EdgeId> {
+    fn near_edges(&self) -> Vec<PlacedEdge> {
         let (o, d, t0) = (self.o, self.d, self.t0);
         let mut out = Vec::new();
-        self.index.edges.query(
-            |lo, hi| {
-                let r = self.probe.radius((((lo + hi) / 2.0) - o).dot(d) + (hi - lo).length() / 2.0);
-                line_hits_box(o, d, lo - DVec3::splat(r), hi + DVec3::splat(r), t0, f64::INFINITY)
-            },
-            |e| {
-                if !self.mesh.edges()[e].hidden {
-                    out.push(EdgeId(e));
-                }
-            },
-        );
+        for (k, part) in self.parts.iter().enumerate() {
+            part.index.edges.query(
+                |lo, hi| {
+                    let (lo, hi) = part.model_box(lo, hi);
+                    let r = self.probe.radius((((lo + hi) / 2.0) - o).dot(d) + (hi - lo).length() / 2.0);
+                    line_hits_box(o, d, lo - DVec3::splat(r), hi + DVec3::splat(r), t0, f64::INFINITY)
+                },
+                |e| {
+                    if !part.mesh.edges()[e].hidden {
+                        out.push((k, EdgeId(e)));
+                    }
+                },
+            );
+        }
         out
     }
 
@@ -261,7 +313,7 @@ impl<'a> Scene<'a> {
     }
 
     /// The visible point on one of `edges` nearest the cursor within the radius.
-    fn edge_point(&self, edges: &[EdgeId]) -> Option<(f64, DVec3, EdgeId)> {
+    fn edge_point(&self, edges: &[PlacedEdge]) -> Option<(f64, DVec3, PlacedEdge)> {
         edges
             .iter()
             .filter_map(|&e| {
@@ -328,23 +380,24 @@ fn nearest<T>(v: Vec<(f64, T)>) -> Option<T> {
 
 /// The point navigation pivots on: the nearest face the cursor's ray hits, else the nearest
 /// visible point on an edge within the cursor's radius.
-pub fn pick(mesh: &Mesh, index: &MeshIndex, probe: &Probe) -> Option<DVec3> {
-    let s = Scene::new(mesh, index, probe);
+pub fn pick(parts: &[Placed], probe: &Probe) -> Option<DVec3> {
+    let s = Scene::new(parts, probe);
     s.face_hit().map(|h| h.1).or_else(|| s.edge_point(&s.near_edges()).map(|c| c.1))
 }
 
-/// The entity under the cursor (SEL-002): the nearest visible edge within the radius for which
-/// `edge_ok` holds, else the nearest face the ray hits. Hidden edges are never picked.
-pub fn pick_entity(mesh: &Mesh, index: &MeshIndex, probe: &Probe, edge_ok: impl Fn(&Edge) -> bool) -> Option<Entity> {
-    let s = Scene::new(mesh, index, probe);
-    let near: Vec<EdgeId> = s.near_edges().into_iter().filter(|e| edge_ok(&mesh.edges()[e.0])).collect();
-    s.edge_point(&near).map(|c| Entity::Edge(c.2)).or_else(|| s.face_hit().map(|h| Entity::Face(h.0)))
+/// The entity under the cursor and the position of its mesh in `parts` (SEL-002): the nearest
+/// visible edge within the radius for which `edge_ok` holds, else the nearest face the ray hits.
+/// Hidden edges are never picked.
+pub fn pick_entity(parts: &[Placed], probe: &Probe, edge_ok: impl Fn(&Edge) -> bool) -> Option<(usize, Entity)> {
+    let s = Scene::new(parts, probe);
+    let near: Vec<PlacedEdge> = s.near_edges().into_iter().filter(|&(k, e)| edge_ok(&parts[k].mesh.edges()[e.0])).collect();
+    s.edge_point(&near).map(|c| (c.2.0, Entity::Edge(c.2.1))).or_else(|| s.face_hit().map(|h| (h.0.0, Entity::Face(h.0.1))))
 }
 
 impl Engine {
     /// The inference for the cursor. `time`, in seconds, times hovering for the references.
-    pub fn infer(&mut self, mesh: &Mesh, index: &MeshIndex, probe: &Probe, time: f64) -> Inference {
-        let s = Scene::new(mesh, index, probe);
+    pub fn infer(&mut self, parts: &[Placed], probe: &Probe, time: f64) -> Inference {
+        let s = Scene::new(parts, probe);
         let near = s.near_edges();
         let points: Vec<(f64, (DVec3, Kind))> = near
             .iter()
@@ -417,8 +470,8 @@ impl Engine {
             Inference { point: p, kind: l.kind, guides: vec![l.guide(p), m.guide(p)], locked: false, lockable: Some(Lock::Line(l)) }
         } else if let Some((p, l)) = nearest(linear) {
             Inference { point: p, kind: l.kind, guides: vec![l.guide(p)], locked: false, lockable: Some(Lock::Line(l)) }
-        } else if let Some((f, p)) = s.face_hit() {
-            let lock = Lock::Plane { origin: p, normal: mesh.faces()[f.0].normal };
+        } else if let Some(((k, f), p)) = s.face_hit() {
+            let lock = Lock::Plane { origin: p, normal: parts[k].normal(f) };
             Inference { point: p, kind: Kind::OnFace, guides: Vec::new(), locked: false, lockable: Some(lock) }
         } else {
             Inference { point: self.free(&s), kind: Kind::Free, guides: Vec::new(), locked: false, lockable: None }
@@ -429,7 +482,7 @@ impl Engine {
 
         let hovered_edge = edge.map(|(_, _, e)| {
             let [a, b] = s.ends(e);
-            let face = mesh.edges()[e.0].faces.first().map(|f| mesh.faces()[f.0].normal);
+            let face = parts[e.0].mesh.edges()[e.1.0].faces.first().map(|&f| parts[e.0].normal(f));
             let vertical = (b - a).normalize().z.abs() > 1.0 - 1e-9;
             RefEdge { a, b, normal: face.or((!vertical).then_some(DVec3::Z)) }
         });

@@ -3,17 +3,22 @@
 use std::collections::{BTreeSet, HashSet};
 use std::iter::once;
 
-use glam::{DVec2, DVec3};
+use glam::{DAffine3, DVec2, DVec3};
 use robust::{Coord, orient2d};
 
 use crate::camera::Camera;
 use crate::inference::ray_face;
-use crate::mesh::{EdgeId, FaceId, Mesh, inside};
+use crate::mesh::{EdgeId, FaceId, Mesh, TOLERANCE, VertexId, inside};
+use crate::model::Definition;
+use crate::pushpull::edges_along;
+use crate::transform::Items;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Entity {
     Edge(EdgeId),
     Face(FaceId),
+    /// An instance in the definition being edited, by its index there (GRP-004).
+    Instance(usize),
 }
 
 pub type Selection = BTreeSet<Entity>;
@@ -56,6 +61,7 @@ pub fn with_neighbours(mesh: &Mesh, e: Entity) -> Vec<Entity> {
             once(e).chain(face.outer.iter().chain(face.holes.iter().flatten()).map(|h| Entity::Edge(h.edge))).collect()
         }
         Entity::Edge(x) => once(e).chain(mesh.edges()[x.0].faces.iter().map(|&f| Entity::Face(f))).collect(),
+        Entity::Instance(_) => vec![e],
     }
 }
 
@@ -64,6 +70,7 @@ pub fn connected(mesh: &Mesh, e: Entity) -> Vec<Entity> {
     let start = match e {
         Entity::Edge(x) => mesh.edges()[x.0].ends[0],
         Entity::Face(f) => mesh.faces()[f.0].outer[0].from,
+        Entity::Instance(_) => return vec![e],
     };
     let (mut seen, mut stack, mut edges) = (HashSet::from([start]), vec![start], BTreeSet::new());
     while let Some(v) = stack.pop() {
@@ -77,6 +84,31 @@ pub fn connected(mesh: &Mesh, e: Entity) -> Vec<Entity> {
     edges.into_iter().map(Entity::Edge).chain(faces.into_iter().map(Entity::Face)).collect()
 }
 
+/// What `items` of `before` became in `after` once transformed by `t`, or their last copies
+/// when `copy` (SEL-009): the edges along where their edges went, the faces holding where their
+/// faces' insides went, and the instances moved or copied.
+pub fn transformed(before: &Definition, after: &Definition, items: &Items, t: &DAffine3, copy: bool) -> Selection {
+    let (b, a) = (&before.mesh, &after.mesh);
+    let segments: Vec<(DVec3, DVec3)> = items.edges.iter().map(|e| b.edges()[e.0].ends.map(|v| t.transform_point3(b.pos(v)))).map(|[p, q]| (p, q)).collect();
+    let mut out: Selection = edges_along(a, &segments, |_| true).into_iter().map(Entity::Edge).collect();
+    let normal_to = t.matrix3.inverse().transpose();
+    for &f in &items.faces {
+        let Some(tri) = b.triangles(f).first().map(|tri| tri.map(|v| b.pos(v))) else { continue };
+        let (p, n) = (t.transform_point3((tri[0] + tri[1] + tri[2]) / 3.0), (normal_to * b.faces()[f.0].normal).normalize());
+        let found = (0..a.faces().len()).map(FaceId).find(|&g| {
+            let face = &a.faces()[g.0];
+            face.normal.cross(n).length() <= 1e-9 && (p - a.pos(face.outer[0].from)).dot(face.normal).abs() <= TOLERANCE && a.face_contains(g, p)
+        });
+        out.extend(found.map(Entity::Face));
+    }
+    let n = after.instances.len();
+    match copy {
+        true => out.extend((n - items.instances.len()..n).map(Entity::Instance)),
+        false => out.extend(items.instances.iter().map(|&i| Entity::Instance(i))),
+    }
+    out
+}
+
 /// Every edge that is not hidden, and every face (SEL-007).
 pub fn all(mesh: &Mesh) -> Selection {
     let edges = (0..mesh.edges().len()).filter(|&e| !mesh.edges()[e].hidden).map(|e| Entity::Edge(EdgeId(e)));
@@ -85,8 +117,9 @@ pub fn all(mesh: &Mesh) -> Selection {
 
 /// What a selection box or lasso picks (SEL-004, SEL-006): with `crossing` false the entities
 /// wholly inside `polygon`, else those inside or crossing it. The polygon is in normalised device
-/// coordinates. Hidden edges are never picked.
-pub fn within(mesh: &Mesh, camera: &Camera, aspect: f64, polygon: &[DVec2], crossing: bool) -> Vec<Entity> {
+/// coordinates, and `t` places the mesh in the model. Hidden edges are never picked.
+pub fn within(mesh: &Mesh, t: &DAffine3, camera: &Camera, aspect: f64, polygon: &[DVec2], crossing: bool) -> Vec<Entity> {
+    let pos = |v: VertexId| t.transform_point3(mesh.pos(v));
     let poly: Vec<Coord<f64>> = polygon.iter().map(|p| Coord { x: p.x, y: p.y }).collect();
     let coord = |p: DVec2| Coord { x: p.x, y: p.y };
     let near = camera.distance() * 1e-6;
@@ -105,19 +138,21 @@ pub fn within(mesh: &Mesh, camera: &Camera, aspect: f64, polygon: &[DVec2], cros
     };
     let mut out = Vec::new();
     for (i, e) in mesh.edges().iter().enumerate().filter(|(_, e)| !e.hidden) {
-        let [a, b] = e.ends.map(|v| mesh.pos(v));
+        let [a, b] = e.ends.map(pos);
         if if crossing { crosses(a, b) } else { inside_poly(a) && inside_poly(b) } {
             out.push(Entity::Edge(EdgeId(i)));
         }
     }
     let (o, d) = camera.ray(polygon[0], aspect);
+    let inv = t.inverse();
+    let (o, d) = (inv.transform_point3(o), inv.transform_vector3(d));
     for (i, f) in mesh.faces().iter().enumerate() {
         let picked = if crossing {
             let mut loops = once(&f.outer).chain(&f.holes).flatten();
-            loops.any(|h| crosses(mesh.pos(h.from), mesh.pos(mesh.to(*h))))
+            loops.any(|h| crosses(pos(h.from), pos(mesh.to(*h))))
                 || ray_face(mesh, FaceId(i), o, d).is_some_and(|t| !camera.perspective || t > 0.0)
         } else {
-            f.outer.iter().all(|h| inside_poly(mesh.pos(h.from)))
+            f.outer.iter().all(|h| inside_poly(pos(h.from)))
         };
         if picked {
             out.push(Entity::Face(FaceId(i)));

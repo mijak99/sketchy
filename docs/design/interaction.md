@@ -8,6 +8,14 @@ Each tool is a state machine fed with pointer and key events and the inference r
 
 The active edit context (the group or component being edited, or the top level) bounds what a tool can change: edits apply only to the mesh of the active context.
 
+## Edit context
+
+The document is a `model::Model` in `sketchy-core`: definitions, each owning one mesh and the instances of other definitions placed in it, with the top level as definition 0 ([ADR 0002](../adr/0002-planar-surface-mesh-per-group.md)). The edit context is a path of instance indexes from the top level (`App::path`). The app keeps the context's definition in model coordinates (`App::work`, `Definition::mapped` by the path's transform), so every tool works in model coordinates whatever the context; after each commit the app maps it back and puts it in the model, which bumps that definition's version. Commands that change definitions themselves (Make Group, Make Component, Make Unique, Explode) run on the model and load the context again.
+
+`Model::placements` lists every definition drawn with its path and its transform to model coordinates. Picking and inference look at all of them as `inference::Placed` meshes, each with the index of its definition, rebuilt only when that definition's version changes. A pick in the context's own mesh is an edge or face; one in an instance it holds is that instance (`select::Entity::Instance`); one outside it is nothing, and a Select click there leaves the context. The renderer keeps GPU buffers per definition and draws each definition once for all its placements, instanced, fading those outside the context.
+
+Opening a group whose definition another instance shares first gives it a copy of its own (`Model::make_unique`), so copies of groups share a definition only until one is edited, as in SketchUp.
+
 The shape tools (Rectangle, Rotated Rectangle, Circle, Polygon, Arc, 2 Point Arc) share one state machine in the app (`shapes::ShapeTool`): the clicks so far, the normal of the face under the first click, the segment count and, for Arc, the angle swept, which follows the cursor so it can pass a half turn. Each stage names the plane its next point lies in, and the app turns the inference into a point on it: an inferred point is projected onto the plane, any other inference not in the plane gives way to where the cursor's ray meets it. The shape's geometry (rectangle corners, two-point arcs, bulge from a radius) is in `sketchy-core` (`shapes`). A typed value becomes the point the next click would have, so typing and clicking share one path; after a commit the tool keeps the mesh from before it and its state, and replays the last click with the value to amend it.
 
 ## Push/Pull
@@ -16,13 +24,13 @@ The Push/Pull tool (`pushpull::PushPullTool` in the app) starts on a press over 
 
 ## Move, Rotate and Scale
 
-The three tools live in the app's `transform` module (`MoveTool`, `RotateTool`, `ScaleTool`) and share one op in `sketchy-core`, `Mesh::transform`, which takes what is transformed (`transform::Items`: vertices, edges and faces) and one affine transform per copy. What a tool transforms is fixed when its operation starts: the selection, else what is under the cursor (`App::target`).
+The three tools live in the app's `transform` module (`MoveTool`, `RotateTool`, `ScaleTool`) and share one op in `sketchy-core`, `Definition::transform`, which takes what is transformed (`transform::Items`: vertices, edges, faces and instances) and one affine transform per copy: `Mesh::transform` moves the geometry, and an instance changes its transform or, copied, adds another instance of its definition. What a tool transforms is fixed when its operation starts: the selection, else what is under the cursor (`App::target`).
 
 - **Move** keeps the items and the pressed point, runs the inference with that point as the reference (so Shift and the arrows lock as in Line), and commits the translation to the inferred point. A refused move (`transform::Bent`) stays under way and the status bar says why until the next commit or Esc.
 - **Rotate** places its protractor on the face under the cursor, else the ground, or the plane an arrow key locked, turned to face the camera so a counter-clockwise turn on screen is positive. Its second and third points are projected onto that plane as a shape's points are (`App::onto_plane`); the angle is the signed angle between them about the normal.
 - **Scale** shows grips on the axis-aligned box of the selection (`Mesh::bounds_of`); the factor is measured along the line from the fixed point through the pressed grip, the point of that line nearest the cursor unless a point inference sets it level.
 
-After a commit each tool keeps the mesh from before it, its items and its parameters; a typed value changes a parameter or, after a copy, the copy count, and replays the transform from that mesh, so the result is one undo step. An array is the list of multiples of the copy's transform: `1..=n` for `nx`, `k/n` for `/n`.
+After a commit each tool keeps the context's definition from before it, its items and its parameters; a typed value changes a parameter or, after a copy, the copy count, and replays the transform from that mesh, so the result is one undo step. An array is the list of multiples of the copy's transform: `1..=n` for `nx`, `k/n` for `/n`.
 
 ## Modifier taps
 
@@ -30,15 +38,15 @@ Copy (Ctrl, Option on macOS) and Move's auto-fold (Alt, Command on macOS) toggle
 
 ## Selection
 
-The Select and Lasso tools only change the selection, a set of edges and faces of the active context's mesh; edits empty it, since they renumber entities. A click picks with `inference::pick_entity`: the nearest visible edge within the inference radius, else the nearest face the cursor's ray hits. A box or lasso is a polygon in normalised device coordinates given to `select::within` in `sketchy-core`, which tests each edge and face projected by the camera (edges are clipped at the eye in perspective); the app only turns pointer input and modifiers into these calls.
+The Select and Lasso tools only change the selection, a set of edges and faces of the active context's mesh and instances in it. Edits empty it, since they renumber entities, except Move, Rotate and Scale: `select::transformed` finds what the selected items became, the edges along their moved edges and the faces holding their moved faces' insides, or their last copies. A click picks with `inference::pick_entity`: the nearest visible edge within the inference radius, else the nearest face the cursor's ray hits. A box or lasso is a polygon in normalised device coordinates given to `select::within` in `sketchy-core`, which tests each edge and face projected by the camera (edges are clipped at the eye in perspective); the app only turns pointer input and modifiers into these calls.
 
 ## Undo
 
-Before a commit the app clones the mesh it changes into `undo::History`, named after the tool or command; Undo swaps the current mesh with the last snapshot and Redo swaps back. The history keeps the last 100 steps. Undo and Redo end the operation in progress, so a typed value can never amend a step that was undone.
+Before a commit the app clones the definitions it changes, the context's for a tool, into `undo::History` (`model::Snapshot`), named after the tool or command; Undo swaps those definitions with the last snapshot and Redo swaps back. Definitions are never removed, so a snapshot's instances always name existing ones. The history keeps the last 100 steps. Undo and Redo end the operation in progress, so a typed value can never amend a step that was undone.
 
 ## Inference engine
 
-Input: the cursor ray, the active context, the lock state and the tool's reference point (where the current line or move started).
+Input: the cursor ray, the placed meshes, the lock state and the tool's reference point (where the current line or move started).
 
 1. **Point candidates** come from a spatial index over each mesh's edges and faces (`inference::MeshIndex`, two bounding volume hierarchies in `sketchy-core`), plus guides and the surface of reference scans. The edge index is queried with the cursor's ray widened to the pixel radius at each depth, so only edges near the cursor are looked at. Endpoints, midpoints, points on edges, intersections and circle centres in any visible group are candidates, so points snap across groups even though edits stay in one. A candidate is dropped when a ray from the eye to it meets a face first.
 2. **Linear candidates** are relative to the reference point: the three axes, and parallel and perpendicular to the reference edge, the edge the cursor last hovered for a moment. Alignment with the axes through the point the cursor last hovered for a moment gives "from point" lines. On each line the candidate is the point that shows nearest the cursor on screen, where the line meets the plane of rays through the screen perpendicular from the cursor to the line's image.

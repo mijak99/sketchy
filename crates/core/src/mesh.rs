@@ -5,7 +5,7 @@ use std::iter::once;
 
 use std::f64::consts::TAU;
 
-use glam::{DQuat, DVec3};
+use glam::{DAffine3, DQuat, DVec3};
 use robust::{Coord, orient2d};
 
 /// Points closer than this, in millimetres, are the same point.
@@ -270,6 +270,28 @@ impl Mesh {
         }
         self.heal(ends.into_iter().filter_map(|v| renumbered[v.0]));
         self.debug_check();
+    }
+
+    /// The mesh moved by `t`, keeping its ids; under a mirror each face keeps its front (GRP-005).
+    /// A curve stays exact under a rigid or uniform `t`; under any other its record is only approximate.
+    pub fn mapped(&self, t: &DAffine3) -> Mesh {
+        let mut m = self.clone();
+        let det = t.matrix3.determinant();
+        // The cofactor matrix keeps each loop counter-clockwise about its mapped normal.
+        let cof = t.matrix3.inverse().transpose() * det;
+        for v in &mut m.vertices {
+            v.pos = t.transform_point3(v.pos);
+        }
+        for f in &mut m.faces {
+            f.normal = (cof * f.normal).normalize();
+        }
+        for c in &mut m.curves {
+            (c.centre, c.start, c.normal) = (t.transform_point3(c.centre), t.matrix3 * c.start, (cof * c.normal).normalize());
+        }
+        if det < 0.0 {
+            (0..m.faces.len()).for_each(|f| m.reverse(FaceId(f)));
+        }
+        m
     }
 
     /// Turns face `f` to face the other way.

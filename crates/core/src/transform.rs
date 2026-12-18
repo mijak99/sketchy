@@ -6,19 +6,25 @@ use std::collections::{BTreeSet, HashSet};
 use glam::{DAffine3, DMat3, DVec3};
 
 use crate::mesh::{Curve, CurveId, EdgeId, FaceId, Mesh, TOLERANCE, VertexId};
+use crate::model::{Definition, Instance};
 use crate::pushpull::{Part, edges_along, on_segment};
 
-/// What a transform moves: vertices, and edges and faces with their vertices.
+/// What a transform moves: vertices, and edges and faces with their vertices, of a mesh, and
+/// instances of the definition holding it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Items {
     pub vertices: Vec<VertexId>,
     pub edges: Vec<EdgeId>,
     pub faces: Vec<FaceId>,
+    pub instances: Vec<usize>,
 }
 
 /// A transform refused because a face would bend out of its plane (XFORM-003).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bent;
+
+/// Edges to draw, with the curves they name by their ids in the mesh they came from.
+type Drawn = (Vec<Segment>, Vec<(CurveId, Curve)>);
 
 /// An edge to draw: its ends, hidden and soft states, and the curve it names.
 struct Segment {
@@ -149,8 +155,30 @@ impl Mesh {
         if !copy {
             self.erase(&edges, &[]);
         }
-        let mut drawn: Vec<(DVec3, DVec3)> = folds.clone();
-        for (segs, curves) in &segments {
+        self.draw(&before, &segments, &parts, &folds, &gone);
+        Ok(*self != before)
+    }
+
+    /// Adds `other`'s edges and faces, which stick to this mesh's as drawn edges do (GRP-008).
+    pub fn merge(&mut self, other: &Mesh) {
+        let used: BTreeSet<CurveId> = other.edges().iter().filter_map(|e| e.curve).collect();
+        let curves = used.into_iter().map(|c| (c, other.curves()[c.0].clone())).collect();
+        let segments = other.edges().iter().map(|e| Segment { ends: e.ends.map(|v| other.pos(v)), hidden: e.hidden, soft: e.soft, curve: e.curve }).collect();
+        let parts: Vec<Part> = other
+            .faces()
+            .iter()
+            .map(|f| Part { loops: std::iter::once(&f.outer).chain(&f.holes).map(|l| l.iter().map(|h| other.pos(h.from)).collect()).collect(), normal: f.normal, cuts: false })
+            .collect();
+        let before = self.clone();
+        self.draw(&before, &[(segments, curves)], &parts, &[], &HashSet::new());
+    }
+
+    /// Draws `segments` with their curves and `folds`, then turns each face on them the way the
+    /// part it lies in faces, and erases those in no part where no face lay `before`, other
+    /// than the faces `gone`.
+    fn draw(&mut self, before: &Mesh, segments: &[Drawn], parts: &[Part], folds: &[(DVec3, DVec3)], gone: &HashSet<usize>) {
+        let mut drawn: Vec<(DVec3, DVec3)> = folds.to_vec();
+        for (segs, curves) in segments {
             let ids: Vec<(CurveId, CurveId)> = curves.iter().map(|(old, c)| (*old, self.push_curve(c.clone()))).collect();
             for s in segs {
                 let curve = s.curve.and_then(|c| ids.iter().find(|(old, _)| *old == c)).map(|x| x.1);
@@ -162,7 +190,7 @@ impl Mesh {
                 drawn.push((s.ends[0], s.ends[1]));
             }
         }
-        for &(a, b) in &folds {
+        for &(a, b) in folds {
             self.add_edge(a, b);
         }
 
@@ -194,7 +222,7 @@ impl Mesh {
             self.reverse(g);
         }
         self.erase(&[], &cut);
-        for (segs, _) in &segments {
+        for (segs, _) in segments {
             for s in segs.iter().filter(|s| s.hidden || s.soft) {
                 for e in edges_along(self, &[(s.ends[0], s.ends[1])], |_| true) {
                     self.set_hidden(e, s.hidden);
@@ -203,11 +231,33 @@ impl Mesh {
             }
         }
         // Folds between two faces left in one plane are not needed.
-        let flat = edges_along(self, &folds, |e| match self.edges()[e.0].faces[..] {
+        let flat = edges_along(self, folds, |e| match self.edges()[e.0].faces[..] {
             [a, b] => self.faces()[a.0].normal.dot(self.faces()[b.0].normal) >= 1.0 - 1e-9,
             _ => false,
         });
         self.erase(&flat, &[]);
-        Ok(*self != before)
+    }
+}
+
+impl Definition {
+    /// Transforms `items` by each of `ts` as `Mesh::transform` does; an instance is transformed by
+    /// changing its transform, and copied as another instance of its definition (GRP-009).
+    pub fn transform(&mut self, items: &Items, ts: &[DAffine3], copy: bool, fold: bool) -> Result<bool, Bent> {
+        let geometry = !(items.vertices.is_empty() && items.edges.is_empty() && items.faces.is_empty());
+        let changed = geometry && self.mesh.transform(items, ts, copy, fold)?;
+        if items.instances.is_empty() || ts.iter().all(|t| t.abs_diff_eq(DAffine3::IDENTITY, 1e-12)) {
+            return Ok(changed);
+        }
+        if copy {
+            for t in ts {
+                let copies: Vec<Instance> = items.instances.iter().map(|&i| Instance { def: self.instances[i].def, transform: *t * self.instances[i].transform }).collect();
+                self.instances.extend(copies);
+            }
+        } else {
+            for &i in &items.instances {
+                self.instances[i].transform = ts[0] * self.instances[i].transform;
+            }
+        }
+        Ok(true)
     }
 }

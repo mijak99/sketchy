@@ -2,7 +2,8 @@
 //! amended by a value typed after it.
 
 use glam::{DAffine3, DVec3};
-use sketchy_core::mesh::{Mesh, TOLERANCE};
+use sketchy_core::mesh::TOLERANCE;
+use sketchy_core::model::Definition;
 use sketchy_core::transform::{Bent, Items};
 use sketchy_core::units::parse_length;
 
@@ -10,7 +11,8 @@ use crate::line::Commit;
 
 /// The last Move, Rotate or Scale, so a typed value can redo it.
 struct Done {
-    before: Mesh,
+    /// The edit context's definition before it, in model coordinates.
+    before: Definition,
     items: Items,
     copy: bool,
     fold: bool,
@@ -20,7 +22,7 @@ struct Done {
 
 impl Done {
     /// Redoes it from the mesh before it with `ts`; leaves `mesh` alone when refused or unchanged.
-    fn redo(&self, mesh: &mut Mesh, ts: &[DAffine3]) -> Result<Option<Commit>, Bent> {
+    fn redo(&self, mesh: &mut Definition, ts: &[DAffine3]) -> Result<Option<Commit>, Bent> {
         let mut m = self.before.clone();
         Ok(m.transform(&self.items, ts, self.copy, self.fold)?.then(|| {
             *mesh = m;
@@ -46,7 +48,7 @@ fn parse_array(s: &str) -> Option<(usize, bool)> {
 }
 
 /// Commits `items` transformed by `t`, keeping what a typed value needs to redo it.
-fn commit(mesh: &mut Mesh, items: &Items, t: DAffine3, copy: bool, fold: bool) -> Result<Option<Done>, Bent> {
+fn commit(mesh: &mut Definition, items: &Items, t: DAffine3, copy: bool, fold: bool) -> Result<Option<Done>, Bent> {
     let before = mesh.clone();
     let changed = mesh.transform(items, &[t], copy, fold)?;
     Ok(changed.then(|| Done { before, items: items.clone(), copy, fold, array: (1, false) }))
@@ -95,17 +97,24 @@ impl MoveTool {
         if self.moving.is_some() { self.vector().length() } else { self.last.as_ref().map_or(0.0, |l| l.1.length()) }
     }
 
-    pub fn preview(&self, mesh: &Mesh) -> Vec<[DVec3; 2]> {
-        let Some((items, _)) = &self.moving else { return Vec::new() };
-        mesh.transformed_edges(items, &DAffine3::from_translation(self.vector()), self.copy)
+    /// What is moving and how, for a preview.
+    pub fn pending(&self) -> Option<(&Items, DAffine3)> {
+        self.moving.as_ref().map(|(items, _)| (items, DAffine3::from_translation(self.vector())))
+    }
+
+    /// The last move: the context before it, what moved, where the last copy went, and whether it copied.
+    pub fn last_change(&self) -> Option<(&Definition, &Items, DAffine3, bool)> {
+        let (done, v) = self.last.as_ref()?;
+        let k = done.multiples().last().copied().unwrap_or(1.0);
+        Some((&done.before, &done.items, DAffine3::from_translation(*v * k), done.copy))
     }
 
     /// A click, or the release ending a drag: moves by the vector under way. Refused, the move goes on.
-    pub fn click(&mut self, mesh: &mut Mesh) -> Result<Option<Commit>, Bent> {
+    pub fn click(&mut self, mesh: &mut Definition) -> Result<Option<Commit>, Bent> {
         self.commit(mesh, self.vector())
     }
 
-    fn commit(&mut self, mesh: &mut Mesh, v: DVec3) -> Result<Option<Commit>, Bent> {
+    fn commit(&mut self, mesh: &mut Definition, v: DVec3) -> Result<Option<Commit>, Bent> {
         let Some((items, from)) = self.moving.take() else { return Ok(None) };
         match commit(mesh, &items, DAffine3::from_translation(v), self.copy, self.fold) {
             Err(b) => {
@@ -121,7 +130,7 @@ impl MoveTool {
 
     /// A typed distance commits the move under way that far, or redoes the last one; after a copy,
     /// `5x` and `/5` make an array (XFORM-005, XFORM-007). `Ok(None)` for a value it cannot use.
-    pub fn typed(&mut self, mesh: &mut Mesh, text: &str) -> Result<Option<Commit>, Bent> {
+    pub fn typed(&mut self, mesh: &mut Definition, text: &str) -> Result<Option<Commit>, Bent> {
         if self.moving.is_some() {
             let (Some(d), Some(dir)) = (parse_length(text), self.vector().try_normalize()) else { return Ok(None) };
             return self.commit(mesh, dir * d);
@@ -198,7 +207,7 @@ impl RotateTool {
 
     /// A click at `p` (on the protractor's plane after the first): places the protractor with
     /// `normal` for `items`, picks the start of the angle, then commits (XFORM-008).
-    pub fn click(&mut self, mesh: &mut Mesh, items: Option<Items>, p: DVec3, normal: DVec3) -> Option<Commit> {
+    pub fn click(&mut self, mesh: &mut Definition, items: Option<Items>, p: DVec3, normal: DVec3) -> Option<Commit> {
         match (&self.centre, self.start) {
             (None, _) => {
                 self.centre = items.map(|items| (items, p, normal));
@@ -213,7 +222,7 @@ impl RotateTool {
         }
     }
 
-    fn commit(&mut self, mesh: &mut Mesh, angle: f64) -> Option<Commit> {
+    fn commit(&mut self, mesh: &mut Definition, angle: f64) -> Option<Commit> {
         let (items, c, n) = self.centre.take()?;
         self.start = None;
         let done = commit(mesh, &items, rotation(c, n, angle), self.copy, true).ok().flatten()?;
@@ -235,14 +244,22 @@ impl RotateTool {
         if self.start.is_some() { self.angle } else { self.last.as_ref().map_or(0.0, |l| l.3) }.to_degrees()
     }
 
-    pub fn preview(&self, mesh: &Mesh) -> Vec<[DVec3; 2]> {
-        let (Some((items, c, n)), Some(_)) = (&self.centre, self.start) else { return Vec::new() };
-        mesh.transformed_edges(items, &rotation(*c, *n, self.angle), self.copy)
+    /// What is turning and how, for a preview.
+    pub fn pending(&self) -> Option<(&Items, DAffine3)> {
+        let (Some((items, c, n)), Some(_)) = (&self.centre, self.start) else { return None };
+        Some((items, rotation(*c, *n, self.angle)))
+    }
+
+    /// The last rotation: the context before it, what turned, how the last copy turned, and whether it copied.
+    pub fn last_change(&self) -> Option<(&Definition, &Items, DAffine3, bool)> {
+        let (done, c, n, angle) = self.last.as_ref()?;
+        let k = done.multiples().last().copied().unwrap_or(1.0);
+        Some((&done.before, &done.items, rotation(*c, *n, *angle * k), done.copy))
     }
 
     /// A typed angle or slope commits the rotation under way, or redoes the last one; after a copy,
     /// `5x` and `/5` make an array (XFORM-007, XFORM-009).
-    pub fn typed(&mut self, mesh: &mut Mesh, text: &str) -> Option<Commit> {
+    pub fn typed(&mut self, mesh: &mut Definition, text: &str) -> Option<Commit> {
         if self.start.is_some() {
             let a = parse_angle(text)?;
             return self.commit(mesh, a * sign(self.angle));
@@ -356,17 +373,24 @@ impl ScaleTool {
         if self.scaling.is_some() { self.factor } else { self.last.as_ref().map_or(1.0, |l| l.4) }
     }
 
-    pub fn preview(&self, mesh: &Mesh) -> Vec<[DVec3; 2]> {
-        let Some(s) = &self.scaling else { return Vec::new() };
-        mesh.transformed_edges(&s.items, &s.affine(self.factor, self.about_centre, self.swap), false)
+    /// What is scaling and how, for a preview.
+    pub fn pending(&self) -> Option<(&Items, DAffine3)> {
+        let s = self.scaling.as_ref()?;
+        Some((&s.items, s.affine(self.factor, self.about_centre, self.swap)))
     }
 
-    pub fn click(&mut self, mesh: &mut Mesh) -> Option<Commit> {
+    /// The last scale: the context before it, what scaled, how, and that it did not copy.
+    pub fn last_change(&self) -> Option<(&Definition, &Items, DAffine3, bool)> {
+        let (done, s, centre, swap, factor) = self.last.as_ref()?;
+        Some((&done.before, &done.items, s.affine(*factor, *centre, *swap), false))
+    }
+
+    pub fn click(&mut self, mesh: &mut Definition) -> Option<Commit> {
         self.commit(mesh, self.factor)
     }
 
     /// Commits a scale by `factor`; one that would shrink the box to a point changes nothing (XFORM-011).
-    fn commit(&mut self, mesh: &mut Mesh, factor: f64) -> Option<Commit> {
+    fn commit(&mut self, mesh: &mut Definition, factor: f64) -> Option<Commit> {
         if !self.scaling.as_ref()?.usable(factor) {
             return None;
         }
@@ -379,7 +403,7 @@ impl ScaleTool {
 
     /// A typed factor, or a length with a unit for the size from the grip to its opposite, scales
     /// the scale under way or redoes the last one (XFORM-011).
-    pub fn typed(&mut self, mesh: &mut Mesh, text: &str) -> Option<Commit> {
+    pub fn typed(&mut self, mesh: &mut Definition, text: &str) -> Option<Commit> {
         let text = text.trim();
         let size = |s: &Scaling| ((s.hi - s.lo) * s.grip).length();
         let unit = text.ends_with(|c: char| c.is_ascii_alphabetic() || c == '\'' || c == '"');
@@ -417,10 +441,10 @@ mod tests {
     use glam::dvec3;
     use sketchy_core::mesh::FaceId;
 
-    fn square() -> Mesh {
-        let mut m = Mesh::new();
+    fn square() -> Definition {
+        let mut m = Definition::default();
         let p = [(0.0, 0.0), (1000.0, 0.0), (1000.0, 1000.0), (0.0, 1000.0), (0.0, 0.0)];
-        m.add_polyline(&p.map(|(x, y)| dvec3(x, y, 0.0)), None);
+        m.mesh.add_polyline(&p.map(|(x, y)| dvec3(x, y, 0.0)), None);
         m
     }
 
@@ -428,7 +452,7 @@ mod tests {
         Items { faces: vec![FaceId(0)], ..Default::default() }
     }
 
-    fn starts(m: &Mesh) -> Vec<f64> {
+    fn starts(m: &sketchy_core::mesh::Mesh) -> Vec<f64> {
         let mut xs: Vec<f64> = m.vertices().iter().filter(|v| v.pos.y == 0.0 && (v.pos.x / 100.0).fract() == 0.0).map(|v| v.pos.x).collect();
         xs.sort_by(f64::total_cmp);
         xs.dedup();
@@ -442,21 +466,21 @@ mod tests {
         t.start(face(), DVec3::ZERO);
         t.hover(dvec3(10.0, 0.0, 0.0));
         assert_eq!(t.typed(&mut m, "1500"), Ok(Some(Commit::New)));
-        assert_eq!(m.faces().len(), 2);
+        assert_eq!(m.mesh.faces().len(), 2);
         assert_eq!(t.typed(&mut m, "5x"), Ok(Some(Commit::Amend)));
-        assert_eq!(m.faces().len(), 6);
-        assert!(m.vertices().iter().any(|v| v.pos == dvec3(7500.0, 0.0, 0.0)));
+        assert_eq!(m.mesh.faces().len(), 6);
+        assert!(m.mesh.vertices().iter().any(|v| v.pos == dvec3(7500.0, 0.0, 0.0)));
         assert_eq!(t.typed(&mut m, "/5"), Ok(Some(Commit::Amend)));
-        assert_eq!(starts(&m), [0.0, 300.0, 600.0, 900.0, 1000.0, 1200.0, 1300.0, 1500.0, 1600.0, 1900.0, 2200.0, 2500.0]);
+        assert_eq!(starts(&m.mesh), [0.0, 300.0, 600.0, 900.0, 1000.0, 1200.0, 1300.0, 1500.0, 1600.0, 1900.0, 2200.0, 2500.0]);
         assert_eq!(t.typed(&mut m, "200"), Ok(Some(Commit::Amend)), "a distance changes the spacing");
-        assert!(m.vertices().iter().any(|v| v.pos == dvec3(200.0, 0.0, 0.0)) && !m.vertices().iter().any(|v| v.pos.x > 1200.0));
+        assert!(m.mesh.vertices().iter().any(|v| v.pos == dvec3(200.0, 0.0, 0.0)) && !m.mesh.vertices().iter().any(|v| v.pos.x > 1200.0));
         // Without a copy there is no array.
         let (mut t, mut m) = (MoveTool::default(), square());
         t.start(face(), DVec3::ZERO);
         t.hover(dvec3(10.0, 0.0, 0.0));
         assert_eq!(t.typed(&mut m, "1500"), Ok(Some(Commit::New)));
         assert_eq!(t.typed(&mut m, "5x"), Ok(None));
-        assert_eq!(m.faces().len(), 1);
+        assert_eq!(m.mesh.faces().len(), 1);
     }
 
     // XFORM-009
@@ -471,7 +495,7 @@ mod tests {
         t.hover(dvec3(0.0, 1000.0, 0.0));
         assert!((t.shown() - 90.0).abs() < 1e-9);
         assert_eq!(t.typed(&mut m, "180"), Some(Commit::New));
-        assert!(m.vertices().iter().any(|v| v.pos.distance(dvec3(-1000.0, -1000.0, 0.0)) < 1e-6));
+        assert!(m.mesh.vertices().iter().any(|v| v.pos.distance(dvec3(-1000.0, -1000.0, 0.0)) < 1e-6));
         assert_eq!(t.typed(&mut m, "3:12"), Some(Commit::Amend));
         assert!((t.shown() - 14.036).abs() < 1e-3);
     }
@@ -488,19 +512,19 @@ mod tests {
         assert_eq!(t.shown(), 2.0);
         assert_eq!(t.typed(&mut m, "0"), None, "zero changes nothing");
         assert_eq!(t.typed(&mut m, "1.5"), Some(Commit::New));
-        assert_eq!(m.bounds().unwrap().1, dvec3(1500.0, 1500.0, 0.0));
+        assert_eq!(m.mesh.bounds().unwrap().1, dvec3(1500.0, 1500.0, 0.0));
         assert_eq!(t.typed(&mut m, "0.0000001"), None, "too small to keep a size");
         assert_eq!(t.typed(&mut m, "2m"), Some(Commit::Amend), "the diagonal becomes 2 m");
-        assert!((m.bounds().unwrap().1.x - 2000.0 / 2f64.sqrt()).abs() < 1e-6);
+        assert!((m.mesh.bounds().unwrap().1.x - 2000.0 / 2f64.sqrt()).abs() < 1e-6);
         // An edge grip scales along its axis only, or uniformly with Shift; Ctrl scales about the centre.
         let (mut t, mut m) = (ScaleTool::default(), square());
         t.start(face(), DVec3::ZERO, dvec3(1000.0, 1000.0, 0.0), dvec3(1.0, 0.0, 0.0));
         assert_eq!(t.typed(&mut m, "2"), Some(Commit::New));
-        assert_eq!(m.bounds().unwrap(), (DVec3::ZERO, dvec3(2000.0, 1000.0, 0.0)));
+        assert_eq!(m.mesh.bounds().unwrap(), (DVec3::ZERO, dvec3(2000.0, 1000.0, 0.0)));
         let mut m = square();
         (t.about_centre, t.swap) = (true, true);
         t.start(face(), DVec3::ZERO, dvec3(1000.0, 1000.0, 0.0), dvec3(1.0, 0.0, 0.0));
         assert_eq!(t.typed(&mut m, "2"), Some(Commit::New));
-        assert_eq!(m.bounds().unwrap(), (dvec3(-500.0, -500.0, 0.0), dvec3(1500.0, 1500.0, 0.0)));
+        assert_eq!(m.mesh.bounds().unwrap(), (dvec3(-500.0, -500.0, 0.0), dvec3(1500.0, 1500.0, 0.0)));
     }
 }
