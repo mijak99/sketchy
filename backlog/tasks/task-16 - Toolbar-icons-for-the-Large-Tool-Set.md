@@ -4,7 +4,7 @@ title: Toolbar icons for the Large Tool Set
 status: Review
 assignee: []
 created_date: '2026-12-18T08:22:00Z'
-updated_date: '2026-12-18T10:00:00Z'
+updated_date: '2026-12-18T11:24:00Z'
 labels:
   - feat
 dependencies: []
@@ -28,6 +28,12 @@ dependencies: []
 <!-- SECTION:PLAN:BEGIN -->
 Design one original SVG icon per toolbar tool in SketchUp's Large Tool Set style (ADR 0003: own artwork, not SketchUp's assets). Rasterize the SVGs at build time (build.rs with resvg, 1-3 sizes for HiDPI), embed with include_bytes!, load as egui images. Add an icons module and give each TOOLBAR entry an icon id; draw icons inside the 28px buttons, keeping selectable, disabled and tooltip behaviour. Update modeler-ux.md's toolbar line and write an ADR for the icon style and pipeline. Stage by tool: infrastructure first, then the tools that work today, then the rest as they are built.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Independent review (flow:review, fresh subagent): no blockers; all four ACs met. Should-fixes applied: icons.md stroke/offset/scale descriptions reconciled with the art; ADR 0007 png wording corrected; tools/write-icons.ps1 duplicate removed; test now ties every toolbar icon name to the embedded table; decoded rasters cached per process. Minor note left as-is: the modeler-ux mockup's ambiguous-width glyph alignment is pre-existing.
+<!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
