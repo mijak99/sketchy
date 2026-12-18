@@ -1,7 +1,7 @@
 ---
 id: TASK-10
 title: Native file format, save and autosave
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-17T22:35:00Z'
 updated_date: '2026-12-18T04:17:00Z'
