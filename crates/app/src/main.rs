@@ -5,6 +5,7 @@ mod line;
 mod pushpull;
 mod render;
 mod shapes;
+mod transform;
 mod ui;
 
 use std::sync::Arc;
@@ -394,4 +395,44 @@ mod tests {
         assert!(app.mesh.edges().iter().any(|e| e.soft), "the cylinder's sides are smooth");
     }
 
+    /// A box being copied with Move, a box being rotated with its protractor, and a box with its
+    /// Scale grips; saves target/move.png, target/rotate.png and target/scale.png for a look
+    /// against modeler-ux.md.
+    #[test]
+    #[ignore = "needs a GPU; writes target/move.png, target/rotate.png and target/scale.png"]
+    fn transform_screenshots() {
+        use sketchy_core::mesh::FaceId;
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/");
+        let key = |key, modifiers| [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }).to_vec();
+        for (name, tool) in [("move.png", Key::M), ("rotate.png", Key::Q), ("scale.png", Key::S)] {
+            let out = format!("{dir}{name}");
+            let mut app = ui::App::default();
+            let p = [(0.0, 0.0), (2000.0, 0.0), (2000.0, 1000.0), (0.0, 1000.0), (0.0, 0.0)];
+            app.mesh.add_polyline(&p.map(|(x, y)| dvec3(x, y, 0.0)), None);
+            app.mesh.push_pull(FaceId(0), 1000.0, false);
+            app.mesh_changed();
+            screenshot(&out, &mut app, vec![]);
+            app.selection = sketchy_core::select::all(&app.mesh);
+            let at = |p| app.to_screen(p).expect("in view");
+            let press = |pos| [true, false].map(|pressed| vec![Event::PointerMoved(pos), Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]).to_vec();
+            let mut frames = vec![key(tool, Modifiers::NONE)];
+            match tool {
+                Key::M => {
+                    frames.push(vec![Event::PointerMoved(at(dvec3(2000.0, 0.0, 0.0)))]);
+                    frames.extend([vec![Event::ModifiersChanged(Modifiers::CTRL)], vec![Event::ModifiersChanged(Modifiers::NONE)]]);
+                    frames.extend(press(at(dvec3(2000.0, 0.0, 0.0))));
+                    frames.push(vec![Event::PointerMoved(at(dvec3(3200.0, 0.0, 0.0)))]);
+                }
+                Key::Q => {
+                    frames.push(vec![Event::PointerMoved(at(dvec3(0.0, 0.0, 0.0)))]);
+                    frames.extend(press(at(dvec3(0.0, 0.0, 0.0))));
+                    frames.extend(press(at(dvec3(2000.0, 0.0, 0.0))));
+                    frames.push(vec![Event::PointerMoved(at(dvec3(1000.0, 1700.0, 0.0)))]);
+                }
+                _ => frames.push(vec![Event::PointerMoved(at(dvec3(2000.0, 1000.0, 1000.0)))]),
+            }
+            frames.push(vec![]);
+            screenshot(&out, &mut app, frames);
+        }
+    }
 }

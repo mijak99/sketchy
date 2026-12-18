@@ -36,7 +36,7 @@ pub struct Edge {
     pub curve: Option<CurveId>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CurveId(pub usize);
 
 /// An arc, circle or polygon drawn as one, kept so it can be edited as one (MESH-015).
@@ -278,6 +278,17 @@ impl Mesh {
         let face = &self.faces[f.0];
         let reversed = Face { normal: -face.normal, outer: flip(&face.outer), holes: face.holes.iter().map(flip).collect() };
         self.faces[f.0] = reversed;
+    }
+
+    /// Adds a curve record for edges to name with `name_curve`.
+    pub(crate) fn push_curve(&mut self, c: Curve) -> CurveId {
+        self.curves.push(c);
+        CurveId(self.curves.len() - 1)
+    }
+
+    /// Names curve `c` on edge `e`.
+    pub(crate) fn name_curve(&mut self, e: EdgeId, c: CurveId) {
+        self.edges[e.0].curve = Some(c);
     }
 
     /// Hides or shows edge `e` (MESH-014).

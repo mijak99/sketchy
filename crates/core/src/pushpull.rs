@@ -8,15 +8,15 @@ use crate::mesh::{Curve, CurveId, EdgeId, FaceId, Mesh, TOLERANCE, VertexId, dom
 
 /// A face the push or pull makes: its loops, outer first, the way it should face, and whether
 /// it cuts away an existing face it comes to lie on (PUSH-005).
-struct Part {
-    loops: Vec<Vec<DVec3>>,
-    normal: DVec3,
-    cuts: bool,
+pub(crate) struct Part {
+    pub(crate) loops: Vec<Vec<DVec3>>,
+    pub(crate) normal: DVec3,
+    pub(crate) cuts: bool,
 }
 
 impl Part {
     /// Whether `p` lies inside the part, in its plane.
-    fn contains(&self, p: DVec3, normal: DVec3) -> bool {
+    pub(crate) fn contains(&self, p: DVec3, normal: DVec3) -> bool {
         let k = dominant_axis(self.normal);
         let poly = |l: &Vec<DVec3>| l.iter().map(|&q| proj(q, k)).collect();
         normal.cross(self.normal).length() <= 1e-9
@@ -27,7 +27,7 @@ impl Part {
 }
 
 /// Whether `p` lies on segment a-b within the tolerance.
-fn on_segment(p: DVec3, a: DVec3, b: DVec3) -> bool {
+pub(crate) fn on_segment(p: DVec3, a: DVec3, b: DVec3) -> bool {
     let t = ((p - a).dot(b - a) / (b - a).length_squared()).clamp(0.0, 1.0);
     p.distance(a + (b - a) * t) <= TOLERANCE
 }
@@ -39,7 +39,7 @@ fn along(m: &Mesh, e: EdgeId, segments: &[(DVec3, DVec3)]) -> bool {
 }
 
 /// The edges of `m` lying along `segments` for which `keep` holds.
-fn edges_along(m: &Mesh, segments: &[(DVec3, DVec3)], keep: impl Fn(EdgeId) -> bool) -> Vec<EdgeId> {
+pub(crate) fn edges_along(m: &Mesh, segments: &[(DVec3, DVec3)], keep: impl Fn(EdgeId) -> bool) -> Vec<EdgeId> {
     (0..m.edges().len()).map(EdgeId).filter(|&e| keep(e) && along(m, e, segments)).collect()
 }
 

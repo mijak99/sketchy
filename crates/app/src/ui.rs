@@ -1,17 +1,19 @@
 //! The window's panels (modeler-ux.md, Screen) and the viewport's navigation input.
 
 use egui::{Color32, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
-use glam::{DVec2, DVec3};
+use glam::{DAffine3, DVec2, DVec3};
 use sketchy_core::camera::{Camera, StandardView};
-use sketchy_core::inference::{Arrow, DWELL, Engine, Inference, Kind, MeshIndex, Probe, pick, pick_entity, screen_nearest};
-use sketchy_core::mesh::{Edge, EdgeId, Mesh, TOLERANCE};
+use sketchy_core::inference::{Arrow, DWELL, Engine, Inference, Kind, MeshIndex, Probe, RADIUS_PX, pick, pick_entity, screen_nearest};
+use sketchy_core::mesh::{Edge, EdgeId, Mesh, TOLERANCE, VertexId};
 use sketchy_core::select::{self, Entity, Op, Selection};
+use sketchy_core::transform::{Bent, Items};
 use sketchy_core::undo::History;
 use sketchy_core::units::{format_length, parse_length};
 
 use crate::line::{Commit, LineTool};
 use crate::pushpull::PushPullTool;
 use crate::shapes::{Shape, ShapeTool, Typed};
+use crate::transform::{MoveTool, RotateTool, ScaleTool, grips};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -21,6 +23,9 @@ pub enum Tool {
     Line,
     Shape(Shape),
     PushPull,
+    Move,
+    Rotate,
+    Scale,
     Orbit,
     Pan,
     Zoom,
@@ -50,9 +55,9 @@ pub const TOOLBAR: &[&[Button]] = &[
     ],
     &[("C", "Circle", "C", Some(Action::Tool(Tool::Shape(Shape::Circle)))), ("Po", "Polygon", "", Some(Action::Tool(Tool::Shape(Shape::Polygon))))],
     &[("A", "Arc", "", Some(Action::Tool(Tool::Shape(Shape::Arc)))), ("2A", "2 Point Arc", "A", Some(Action::Tool(Tool::Shape(Shape::TwoPointArc))))],
-    &[("M", "Move", "M", None), ("P", "Push/Pull", "P", Some(Action::Tool(Tool::PushPull)))],
-    &[("Q", "Rotate", "Q", None), ("FM", "Follow Me", "", None)],
-    &[("Sc", "Scale", "S", None), ("F", "Offset", "F", None)],
+    &[("M", "Move", "M", Some(Action::Tool(Tool::Move))), ("P", "Push/Pull", "P", Some(Action::Tool(Tool::PushPull)))],
+    &[("Q", "Rotate", "Q", Some(Action::Tool(Tool::Rotate))), ("FM", "Follow Me", "", None)],
+    &[("Sc", "Scale", "S", Some(Action::Tool(Tool::Scale))), ("F", "Offset", "F", None)],
     &[("T", "Tape Measure", "T", None), ("D", "Dimensions", "", None)],
     &[("Pr", "Protractor", "", None), ("Tx", "Text", "", None)],
     &[("Ax", "Axes", "", None)],
@@ -118,6 +123,47 @@ fn select_op(m: Modifiers, lasso: bool) -> Op {
         (false, true) => Op::Toggle,
         (false, false) => Op::Replace,
     }
+}
+
+/// A modifier key tapped on its own: pressed and released with no other key pressed in between,
+/// as the copy and auto-fold toggles fire, so Ctrl+Z does not toggle copying (XFORM-006).
+#[derive(Default)]
+struct Tap {
+    held: bool,
+    alone: bool,
+}
+
+impl Tap {
+    /// One frame's input: whether the modifier is down and whether another key was pressed.
+    /// True when this frame ends a tap.
+    fn update(&mut self, down: bool, other_key: bool) -> bool {
+        if down && !self.held {
+            self.alone = true;
+        }
+        self.alone &= !other_key;
+        let tapped = self.held && !down && self.alone;
+        self.held = down;
+        tapped
+    }
+}
+
+/// Why a Move was refused (XFORM-003).
+const BENT: &str = if cfg!(target_os = "macos") {
+    "Moving this would bend a face out of its plane. Command = toggle Auto-fold."
+} else {
+    "Moving this would bend a face out of its plane. Alt = toggle Auto-fold."
+};
+
+/// Edges and faces as what a transform moves.
+fn items_of<'a>(entities: impl IntoIterator<Item = &'a Entity>) -> Items {
+    let mut items = Items::default();
+    for e in entities {
+        match *e {
+            Entity::Edge(x) => items.edges.push(x),
+            Entity::Face(f) => items.faces.push(f),
+        }
+    }
+    items
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,12 +232,18 @@ pub struct App {
     line: LineTool,
     shape: ShapeTool,
     push: PushPullTool,
+    mover: MoveTool,
+    rotate: RotateTool,
+    scale: ScaleTool,
     /// The cursor's inference while a drawing tool is active.
     inference: Option<Inference>,
     /// Shift or Alt was down in the last frame.
     lock_held: bool,
-    /// Push/Pull's copy modifier was down in the last frame.
-    copy_held: bool,
+    /// Taps of the copy and auto-fold modifiers (XFORM-006, XFORM-003).
+    copy_tap: Tap,
+    fold_tap: Tap,
+    /// Why the last operation was refused, shown in the status bar until the next one.
+    error: Option<&'static str>,
     /// Text typed into the Measurements box, and whether it failed to apply.
     typed: String,
     typed_bad: bool,
@@ -223,9 +275,14 @@ impl Default for App {
             line: LineTool::default(),
             shape: ShapeTool::new(Shape::Rectangle),
             push: PushPullTool::default(),
+            mover: MoveTool::default(),
+            rotate: RotateTool::default(),
+            scale: ScaleTool::default(),
             inference: None,
             lock_held: false,
-            copy_held: false,
+            copy_tap: Tap::default(),
+            fold_tap: Tap::default(),
+            error: None,
             typed: String::new(),
             typed_bad: false,
             selection: Selection::new(),
@@ -242,6 +299,9 @@ pub fn hint(tool: Tool) -> &'static str {
         Tool::Line => "Select start point.",
         Tool::Shape(s) => ShapeTool::new(s).hint(),
         Tool::PushPull => PushPullTool::default().hint(),
+        Tool::Move => MoveTool::default().hint(),
+        Tool::Rotate => RotateTool::default().hint(),
+        Tool::Scale => ScaleTool::default().hint(),
         Tool::Select => "Select objects. Shift to extend select. Drag mouse to select multiple.",
         Tool::Lasso => {
             "Drag a loop around objects: clockwise selects what is inside, counter-clockwise what it touches. Shift = Toggle, Alt = Add, Shift+Alt = Subtract."
@@ -301,6 +361,7 @@ impl App {
 
     /// Records a tool commit that changed the mesh from `before` as one undo step (UNDO-001).
     fn commit(&mut self, name: &'static str, before: Mesh) {
+        self.error = None;
         self.steps.commit(name, before);
         self.mesh_changed();
     }
@@ -311,6 +372,9 @@ impl App {
         self.line = LineTool::default();
         self.shape.forget();
         self.push.forget();
+        self.mover.forget();
+        self.rotate.forget();
+        self.scale.forget();
     }
 
     /// Undo (`redo` false) or Redo (UNDO-002).
@@ -385,6 +449,9 @@ impl App {
 
     /// The status bar hint for the active tool in its current state.
     fn hint(&self) -> &'static str {
+        if let Some(e) = self.error {
+            return e;
+        }
         match self.tool {
             Tool::Line if self.line.start.is_some() && cfg!(target_os = "macos") => {
                 "Select end point or enter value. Shift = Lock inference, Arrows = Lock direction."
@@ -394,19 +461,24 @@ impl App {
             }
             Tool::Shape(_) => self.shape.hint(),
             Tool::PushPull => self.push.hint(),
+            Tool::Move => self.mover.hint(),
+            Tool::Rotate => self.rotate.hint(),
+            Tool::Scale => self.scale.hint(),
             t => hint(t),
         }
     }
 
     /// The tool takes values typed into the Measurements box (MEAS-001).
     fn takes_values(&self) -> bool {
-        matches!(self.tool, Tool::Line | Tool::Shape(_) | Tool::PushPull)
+        matches!(self.tool, Tool::Line | Tool::Shape(_) | Tool::PushPull | Tool::Move | Tool::Rotate | Tool::Scale)
     }
 
     /// The tool's next point starts from: the line's start, or the shape's last click.
     fn reference(&self) -> Option<DVec3> {
         match self.tool {
             Tool::Shape(_) => self.shape.clicks().last().copied(),
+            Tool::Move => self.mover.from(),
+            Tool::Rotate => self.rotate.plane().map(|p| p.0),
             _ => self.line.start,
         }
     }
@@ -433,6 +505,11 @@ impl App {
     /// already lies in it.
     fn on_plane(&self, inf: &Inference, pos: Pos2, alt: bool) -> DVec3 {
         let Some((o, n)) = self.shape.plane(alt) else { return inf.point };
+        self.onto_plane(inf, pos, o, n)
+    }
+
+    /// The inferred point on the plane through `o` with normal `n`, as `on_plane` gives it.
+    fn onto_plane(&self, inf: &Inference, pos: Pos2, o: DVec3, n: DVec3) -> DVec3 {
         let point = matches!(inf.kind, Kind::Endpoint | Kind::Midpoint | Kind::Intersection | Kind::OnEdge);
         if !point && (inf.point - o).dot(n).abs() > TOLERANCE {
             let (ro, rd) = self.camera.ray(self.ndc(pos), self.aspect());
@@ -461,6 +538,26 @@ impl App {
 
     /// Enter in the Measurements box: applies the typed value to the active tool.
     fn apply_typed(&mut self) {
+        if matches!(self.tool, Tool::Move | Tool::Rotate | Tool::Scale) {
+            let before = self.mesh.clone();
+            let (result, name) = match self.tool {
+                Tool::Move => (self.mover.typed(&mut self.mesh, &self.typed), "Move"),
+                Tool::Rotate => (Ok(self.rotate.typed(&mut self.mesh, &self.typed)), "Rotate"),
+                _ => (Ok(self.scale.typed(&mut self.mesh, &self.typed)), "Scale"),
+            };
+            match result {
+                Ok(Some(Commit::New)) => self.commit(name, before),
+                Ok(Some(Commit::Amend)) => self.mesh_changed(),
+                Ok(None) => {}
+                Err(Bent) => self.error = Some(BENT),
+            }
+            self.typed_bad = !matches!(result, Ok(Some(_)));
+            if !self.typed_bad {
+                self.typed.clear();
+                self.line_moved();
+            }
+            return;
+        }
         if self.tool == Tool::PushPull {
             let before = self.mesh.clone();
             let committed = self.push.typed(&mut self.mesh, &self.typed);
@@ -514,6 +611,10 @@ impl App {
         self.line.escape();
         self.shape.escape();
         self.push.escape();
+        self.mover.escape();
+        self.rotate.escape();
+        self.scale.escape();
+        self.error = None;
         self.marked = None;
         self.outline = None;
         self.line_moved();
@@ -534,6 +635,8 @@ impl App {
                     self.line = LineTool::default();
                     self.push.forget();
                     self.push.copy = false;
+                    (self.mover, self.rotate, self.scale) = Default::default();
+                    self.error = None;
                     if let Tool::Shape(s) = t {
                         self.shape = ShapeTool::new(s);
                     }
@@ -603,7 +706,9 @@ impl App {
                         self.typed.clear();
                         self.typed_bad = false;
                     }
-                    if !self.typed.is_empty() || t.starts_with(|c: char| c.is_ascii_digit() || c == '.' || c == '-') {
+                    // A copy count may start with `/` (XFORM-007).
+                    let array = matches!(self.tool, Tool::Move | Tool::Rotate);
+                    if !self.typed.is_empty() || t.starts_with(|c: char| c.is_ascii_digit() || c == '.' || c == '-' || c == '/' && array) {
                         self.typed.push_str(&t);
                     }
                 }
@@ -633,7 +738,17 @@ impl App {
                         Key::Backspace if cfg!(target_os = "macos") => self.erase_selection(),
                         _ if m.ctrl || m.command || m.alt => {}
                         // Line, Arc and 2 Point Arc lock directions with the arrows (modeler-ux.md, Tools).
-                        _ if arrow.is_some() && matches!(self.tool, Tool::Line | Tool::Shape(Shape::Arc | Shape::TwoPointArc)) => {
+                        // Rotate's arrows lock the protractor's plane; again, they free it (XFORM-008).
+                        _ if arrow.is_some() && self.tool == Tool::Rotate => {
+                            let n = match key {
+                                Key::ArrowRight => DVec3::X,
+                                Key::ArrowLeft => DVec3::Y,
+                                Key::ArrowUp => DVec3::Z,
+                                _ => continue,
+                            };
+                            self.rotate.locked = (self.rotate.locked != Some(n)).then_some(n);
+                        }
+                        _ if arrow.is_some() && matches!(self.tool, Tool::Line | Tool::Move | Tool::Shape(Shape::Arc | Shape::TwoPointArc)) => {
                             let toward = self.inference.as_ref().map_or(DVec3::ZERO, |i| i.point);
                             self.engine.arrow(arrow.expect("matched"), toward);
                         }
@@ -647,6 +762,9 @@ impl App {
                                 (Key::C, false) => Action::Tool(Tool::Shape(Shape::Circle)),
                                 (Key::A, false) => Action::Tool(Tool::Shape(Shape::TwoPointArc)),
                                 (Key::P, false) => Action::Tool(Tool::PushPull),
+                                (Key::M, false) => Action::Tool(Tool::Move),
+                                (Key::Q, false) => Action::Tool(Tool::Rotate),
+                                (Key::S, false) => Action::Tool(Tool::Scale),
                                 (Key::O, false) => Action::Tool(Tool::Orbit),
                                 (Key::H, false) => Action::Tool(Tool::Pan),
                                 (Key::Z, false) => Action::Tool(Tool::Zoom),
@@ -778,6 +896,14 @@ impl App {
             Tool::Line if !self.typed.is_empty() => ("Length", self.typed.clone()),
             Tool::PushPull if !self.typed.is_empty() => ("Distance", self.typed.clone()),
             Tool::PushPull => ("Distance", format_length(self.push.shown().abs())),
+            Tool::Move | Tool::Rotate | Tool::Scale => {
+                let (label, value) = match self.tool {
+                    Tool::Move => ("Distance", format_length(self.mover.shown())),
+                    Tool::Rotate => ("Angle", format!("{:.1}", self.rotate.shown())),
+                    _ => ("Scale", format!("{:.2}", self.scale.shown())),
+                };
+                (label, if self.typed.is_empty() { value } else { self.typed.clone() })
+            }
             Tool::Shape(_) => {
                 let (label, value) = self.shape.measurement();
                 (label, if self.typed.is_empty() { value } else { self.typed.clone() })
@@ -883,12 +1009,249 @@ impl App {
                 self.camera.zoom_about(self.point_under(pos), SCROLL_ZOOM.powf(lines));
             }
         }
+        self.taps(ui, mods);
         match self.tool {
             Tool::Line | Tool::Shape(_) => self.line_input(ui, &response, latest, mods, time),
             Tool::Select | Tool::Lasso => self.select_input(ui, &response, press, latest, mods),
             Tool::Eraser => self.eraser_input(ui, &response, latest, mods),
-            Tool::PushPull => self.pushpull_input(ui, &response, latest, mods, time),
+            Tool::PushPull => self.pushpull_input(ui, &response, latest, time),
+            Tool::Move => self.move_input(ui, &response, latest, mods, time),
+            Tool::Rotate => self.rotate_input(ui, &response, latest, time),
+            Tool::Scale => self.scale_input(ui, &response, latest, mods, time),
             _ => {}
+        }
+    }
+
+    /// Taps of the copy and auto-fold modifiers toggle them for the active tool (XFORM-006, XFORM-003).
+    fn taps(&mut self, ui: &egui::Ui, mods: Modifiers) {
+        let (copy, fold) = if cfg!(target_os = "macos") { (mods.alt, mods.mac_cmd) } else { (mods.ctrl, mods.alt) };
+        let other = ui.input(|i| {
+            i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. } | egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) | egui::Event::WindowFocused(_)))
+        });
+        if self.copy_tap.update(copy, other) {
+            match self.tool {
+                Tool::PushPull => self.push.copy = !self.push.copy,
+                Tool::Move => self.mover.copy = !self.mover.copy,
+                Tool::Rotate => self.rotate.copy = !self.rotate.copy,
+                _ => {}
+            }
+        }
+        if self.fold_tap.update(fold, other) && self.tool == Tool::Move {
+            self.mover.fold = !self.mover.fold;
+        }
+    }
+
+    /// The inference at `pos`, the current one locked while `held` (INF-010).
+    fn infer(&mut self, pos: Pos2, time: f64, held: bool) -> Inference {
+        let mut inf = self.engine.infer(&self.mesh, &self.index, &probe(&self.camera, self.viewport, pos), time);
+        if held != self.lock_held {
+            if held {
+                self.engine.hold(&inf);
+            } else {
+                self.engine.release();
+            }
+            inf = self.engine.infer(&self.mesh, &self.index, &probe(&self.camera, self.viewport, pos), time);
+        }
+        self.lock_held = held;
+        inf
+    }
+
+    /// What Move or Rotate acts on: the selection, else the vertex (when `vertex`), edge or face
+    /// under the cursor (move-rotate-scale.md).
+    fn target(&self, pos: Pos2, inf: &Inference, vertex: bool) -> Option<Items> {
+        if !self.selection.is_empty() {
+            return Some(items_of(&self.selection));
+        }
+        if vertex
+            && inf.kind == Kind::Endpoint
+            && let Some(v) = self.mesh.vertices().iter().position(|v| v.pos.distance(inf.point) <= TOLERANCE)
+        {
+            return Some(Items { vertices: vec![VertexId(v)], ..Default::default() });
+        }
+        self.entity_at(pos, |e| !e.soft).map(|e| items_of(&[e]))
+    }
+
+    /// Draws `items` as selected, to show what a click would act on.
+    fn highlight(&self, painter: &egui::Painter, items: &Items) {
+        for [a, b] in self.mesh.transformed_edges(items, &DAffine3::IDENTITY, true) {
+            if let (Some(a), Some(b)) = (self.to_screen(a), self.to_screen(b)) {
+                painter.line_segment([a, b], Stroke::new(2.0, SELECTED));
+            }
+        }
+        for p in items.vertices.iter().filter_map(|&v| self.to_screen(self.mesh.pos(v))) {
+            painter.circle_filled(p, 4.0, SELECTED);
+        }
+    }
+
+    /// The + at the cursor while copying (PUSH-006, XFORM-006).
+    fn copy_mark(painter: &egui::Painter, pos: Pos2) {
+        painter.text(pos + Vec2::new(10.0, -14.0), egui::Align2::LEFT_BOTTOM, "+", egui::FontId::proportional(16.0), Color32::BLACK);
+    }
+
+    /// The Move tool: a press picks what moves and where from, a click or release where to (XFORM-004).
+    fn move_input(&mut self, ui: &egui::Ui, response: &egui::Response, pointer: Option<Pos2>, mods: Modifiers, time: f64) {
+        let Some(pos) = pointer.filter(|p| self.viewport.contains(*p)) else { return };
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(DWELL));
+        let inf = self.infer(pos, time, mods.shift);
+        let pressed = response.hovered() && ui.input(|i| i.pointer.primary_pressed());
+        let painter = ui.painter();
+        if self.mover.from().is_some() {
+            self.mover.hover(inf.point);
+            if pressed || response.drag_stopped_by(PointerButton::Primary) {
+                let before = self.mesh.clone();
+                match self.mover.click(&mut self.mesh) {
+                    Ok(Some(_)) => self.commit("Move", before),
+                    Ok(None) => {}
+                    Err(Bent) => self.error = Some(BENT),
+                }
+                self.line_moved();
+            }
+        } else if let Some(items) = self.target(pos, &inf, true) {
+            if pressed {
+                self.mover.start(items, inf.point);
+                self.line_moved();
+            } else {
+                self.highlight(painter, &items);
+            }
+        }
+        self.draw_inference(painter, &inf, pos);
+        if self.mover.copy {
+            Self::copy_mark(painter, pos);
+        }
+        if self.inference.as_ref() != Some(&inf) {
+            ui.ctx().request_repaint();
+        }
+        self.inference = Some(inf);
+    }
+
+    /// The Rotate tool: the protractor's centre, the start of the angle and its end (XFORM-008).
+    fn rotate_input(&mut self, ui: &egui::Ui, response: &egui::Response, pointer: Option<Pos2>, time: f64) {
+        let Some(pos) = pointer.filter(|p| self.viewport.contains(*p)) else { return };
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(DWELL));
+        let mut inf = self.infer(pos, time, false);
+        let pressed = response.hovered() && ui.input(|i| i.pointer.primary_pressed());
+        let (p, normal) = match self.rotate.plane() {
+            Some((c, n)) => (self.onto_plane(&inf, pos, c, n), n),
+            None => {
+                let n = self.rotate.locked.or_else(|| self.face_under(pos, inf.point)).unwrap_or(DVec3::Z);
+                // Facing the camera, so a counter-clockwise turn on screen is a positive angle.
+                (inf.point, if n.dot(self.camera.forward()) > 0.0 { -n } else { n })
+            }
+        };
+        inf.point = p;
+        self.rotate.hover(p);
+        let painter = ui.painter();
+        let target = self.rotate.plane().is_none().then(|| self.target(pos, &inf, false)).flatten();
+        if pressed || response.drag_stopped_by(PointerButton::Primary) && self.rotate.plane().is_some() {
+            let before = self.mesh.clone();
+            if self.rotate.click(&mut self.mesh, target, p, normal).is_some() {
+                self.commit("Rotate", before);
+            }
+            self.line_moved();
+        } else if let Some(items) = &target {
+            self.highlight(painter, items);
+        }
+        let (centre, n) = self.rotate.plane().unwrap_or((p, normal));
+        self.draw_protractor(painter, centre, n, self.rotate.start_point(), p);
+        self.draw_inference(painter, &inf, pos);
+        if self.rotate.copy {
+            Self::copy_mark(painter, pos);
+        }
+        if self.inference.as_ref() != Some(&inf) {
+            ui.ctx().request_repaint();
+        }
+        self.inference = Some(inf);
+    }
+
+    /// The protractor: a circle about `c` on the plane with normal `n`, in the colour of the axis
+    /// it is perpendicular to, and lines to the start and end of the angle.
+    fn draw_protractor(&self, painter: &egui::Painter, c: DVec3, n: DVec3, start: Option<DVec3>, end: DVec3) {
+        let depth = if self.camera.perspective { (c - self.camera.eye).dot(self.camera.forward()).max(1.0) } else { 1.0 };
+        let r = 40.0 * self.camera.view_height(depth) / self.viewport.height() as f64;
+        let axis = (0..3).find(|&k| DVec3::AXES[k].cross(n).length() < 1e-9);
+        let colour = axis.map_or(Color32::BLACK, |k| [RED_AXIS, GREEN_AXIS, BLUE_AXIS][k]);
+        let (u, v) = n.any_orthonormal_pair();
+        let circle: Option<Vec<Pos2>> = (0..=48).map(|i| {
+            let a = std::f64::consts::TAU * i as f64 / 48.0;
+            self.to_screen(c + (u * a.cos() + v * a.sin()) * r)
+        }).collect();
+        if let Some(circle) = circle {
+            painter.add(egui::Shape::line(circle, Stroke::new(1.5, colour)));
+        }
+        if let Some(s) = start {
+            for p in [s, end] {
+                if let (Some(a), Some(b)) = (self.to_screen(c), self.to_screen(p)) {
+                    painter.line_segment([a, b], Stroke::new(1.0, colour));
+                }
+            }
+        }
+    }
+
+    /// The Scale tool: a click selects, a press on a grip starts scaling, a click or release commits (XFORM-010).
+    fn scale_input(&mut self, ui: &egui::Ui, response: &egui::Response, pointer: Option<Pos2>, mods: Modifiers, time: f64) {
+        let Some(pos) = pointer.filter(|p| self.viewport.contains(*p)) else { return };
+        (self.scale.about_centre, self.scale.swap) = (if cfg!(target_os = "macos") { mods.alt } else { mods.ctrl }, mods.shift);
+        let pressed = response.hovered() && ui.input(|i| i.pointer.primary_pressed());
+        let painter = ui.painter();
+        if let Some((f, d)) = self.scale.line() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(DWELL));
+            let probe = probe(&self.camera, self.viewport, pos);
+            let mut inf = self.engine.infer(&self.mesh, &self.index, &probe, time);
+            // A point sets the factor level with it; otherwise the point of the line nearest the cursor.
+            if !matches!(inf.kind, Kind::Endpoint | Kind::Midpoint | Kind::Intersection | Kind::OnEdge) {
+                inf.point = f + d * screen_nearest(&probe, f, d).unwrap_or(1.0);
+                (inf.kind, inf.guides) = (Kind::Free, Vec::new());
+            }
+            self.scale.hover(inf.point);
+            if pressed || response.drag_stopped_by(PointerButton::Primary) {
+                let before = self.mesh.clone();
+                if self.scale.click(&mut self.mesh).is_some() {
+                    self.commit("Scale", before);
+                }
+            }
+            self.draw_inference(painter, &inf, pos);
+            if self.inference.as_ref() != Some(&inf) {
+                ui.ctx().request_repaint();
+            }
+            self.inference = Some(inf);
+            return;
+        }
+        let items = items_of(&self.selection);
+        let Some((lo, hi)) = self.mesh.bounds_of(&items) else {
+            if pressed {
+                self.selection = self.entity_at(pos, |e| !e.soft).into_iter().collect();
+            }
+            return;
+        };
+        let at = |g: DVec3| (lo + hi) / 2.0 + (hi - lo) / 2.0 * g;
+        let grip = grips(lo, hi)
+            .into_iter()
+            .filter_map(|g| Some((self.to_screen(at(g))?.distance(pos), g)))
+            .filter(|(d, _)| *d <= RADIUS_PX as f32)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|x| x.1);
+        if pressed {
+            match grip {
+                Some(g) => self.scale.start(items, lo, hi, g),
+                None => self.selection = self.entity_at(pos, |e| !e.soft).into_iter().collect(),
+            }
+            ui.ctx().request_repaint();
+        }
+        // The box, and its grips with the one under the cursor in red.
+        let box_colour = Color32::from_rgb(220, 170, 0);
+        for a in 0..3 {
+            for g in grips(DVec3::ZERO, DVec3::ONE).into_iter().filter(|g| g[a] == -1.0 && (0..3).all(|k| k == a || g[k] != 0.0)) {
+                let mut h = g;
+                h[a] = 1.0;
+                if let (Some(p), Some(q)) = (self.to_screen(at(g)), self.to_screen(at(h))) {
+                    painter.line_segment([p, q], Stroke::new(1.0, box_colour));
+                }
+            }
+        }
+        for g in grips(lo, hi) {
+            let Some(p) = self.to_screen(at(g)) else { continue };
+            let colour = if Some(g) == grip { Color32::from_rgb(220, 0, 0) } else { Color32::from_rgb(0, 170, 0) };
+            painter.rect(Rect::from_center_size(p, Vec2::splat(7.0)), 0.0, colour, Stroke::new(1.0, Color32::BLACK), egui::StrokeKind::Middle);
         }
     }
 
@@ -1008,7 +1371,6 @@ impl App {
         let Some(pos) = pointer.filter(|p| self.viewport.contains(*p)) else { return };
         // Hovering still for a moment sets the references (INF-005, INF-006).
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(DWELL));
-        let mut inf = self.engine.infer(&self.mesh, &self.index, &probe(&self.camera, self.viewport, pos), time);
         // Shift, or Alt in the Line tool except on macOS, locks the inference while held (INF-010);
         // Rectangle, Arc and 2 Point Arc have no lock (modeler-ux.md, Tools).
         let mac = cfg!(target_os = "macos");
@@ -1019,15 +1381,7 @@ impl App {
         };
         // The shape's Alt: Rectangle's draw-from-centre is Option on macOS, Rotated Rectangle's plane lock Command.
         let alt = if mac && self.tool == Tool::Shape(Shape::RotatedRectangle) { mods.mac_cmd } else { mods.alt };
-        if held != self.lock_held {
-            if held {
-                self.engine.hold(&inf);
-            } else {
-                self.engine.release();
-            }
-            inf = self.engine.infer(&self.mesh, &self.index, &probe(&self.camera, self.viewport, pos), time);
-        }
-        self.lock_held = held;
+        let mut inf = self.infer(pos, time, held);
         // A click, or the release ending a drag, places a point (LINE-002).
         let pressed = response.hovered() && ui.input(|i| i.pointer.primary_pressed());
         let shape = matches!(self.tool, Tool::Shape(_));
@@ -1055,12 +1409,7 @@ impl App {
 
     /// The Push/Pull tool's pointer input: a press on a face starts, the cursor sets the distance,
     /// and a click or the release ending a drag commits (PUSH-002, PUSH-003, PUSH-006, PUSH-009).
-    fn pushpull_input(&mut self, ui: &egui::Ui, response: &egui::Response, pointer: Option<Pos2>, mods: Modifiers, time: f64) {
-        let copy = if cfg!(target_os = "macos") { mods.alt } else { mods.ctrl };
-        if copy && !self.copy_held {
-            self.push.copy = !self.push.copy;
-        }
-        self.copy_held = copy;
+    fn pushpull_input(&mut self, ui: &egui::Ui, response: &egui::Response, pointer: Option<Pos2>, time: f64) {
         let Some(pos) = pointer.filter(|p| self.viewport.contains(*p)) else { return };
         let face = match self.entity_at(pos, |_| false) {
             Some(Entity::Face(f)) => Some(f),
@@ -1114,7 +1463,7 @@ impl App {
             }
         }
         if self.push.copy {
-            painter.text(pos + Vec2::new(10.0, -14.0), egui::Align2::LEFT_BOTTOM, "+", egui::FontId::proportional(16.0), Color32::BLACK);
+            Self::copy_mark(painter, pos);
         }
     }
 
@@ -1131,10 +1480,17 @@ impl App {
             }
         }
         // The segment, shape or push being drawn (LINE-003, SHAPE-008, PUSH-002); a segment takes its inference's colour.
+        let segments = match self.tool {
+            Tool::PushPull => self.push.preview(&self.mesh),
+            Tool::Move => self.mover.preview(&self.mesh),
+            Tool::Rotate => self.rotate.preview(&self.mesh),
+            Tool::Scale => self.scale.preview(&self.mesh),
+            _ => Vec::new(),
+        };
         let previews = match self.tool {
             Tool::Shape(_) => vec![self.shape.preview()],
-            Tool::PushPull => self.push.preview(&self.mesh).iter().map(|s| s.to_vec()).collect(),
-            _ => vec![self.line.start.map(|s| vec![s, inf.point]).unwrap_or_default()],
+            Tool::Line => vec![self.line.start.map(|s| vec![s, inf.point]).unwrap_or_default()],
+            _ => segments.iter().map(|s| s.to_vec()).collect(),
         };
         for preview in previews {
             let colour = if preview.len() == 2 && self.tool == Tool::Line { segment_colour(preview[0], inf) } else { Color32::BLACK };
@@ -2155,5 +2511,209 @@ mod tests {
         assert_eq!(h.app.mesh.faces().len(), 12);
         h.key(Key::Z, Modifiers::COMMAND);
         assert!(!has_vertex(&h, DVec3::new(0.0, 0.0, 300.0)) && h.app.mesh.bounds().unwrap().1.z == 1300.0, "one step");
+    }
+
+    fn near(h: &Harness, p: DVec3) -> bool {
+        h.app.mesh.vertices().iter().any(|v| v.pos.distance(p) < 1e-6)
+    }
+
+    /// Taps the copy modifier: pressed and released alone.
+    fn tap_copy(h: &mut Harness) {
+        h.modifiers = if cfg!(target_os = "macos") { Modifiers::ALT } else { Modifiers::CTRL };
+        h.frame(vec![]);
+        h.modifiers = Modifiers::NONE;
+        h.frame(vec![]);
+    }
+
+    // XFORM-001
+    #[test]
+    fn xform_001_keys_buttons_hints_and_labels() {
+        let mut h = Harness::new();
+        for (key, tool, name, label, value) in [
+            (Key::M, Tool::Move, "Move", "Distance", "0 mm"),
+            (Key::Q, Tool::Rotate, "Rotate", "Angle", "0.0"),
+            (Key::S, Tool::Scale, "Scale", "Scale", "1.00"),
+        ] {
+            h.key(key, Modifiers::NONE);
+            assert_eq!(h.app.tool, tool);
+            assert_eq!(find(name).3, Some(Action::Tool(tool)));
+            assert!(TOOLS_MENU.contains(&name));
+            assert_eq!(h.app.measurement(), (label, value.to_owned()));
+        }
+        if !cfg!(target_os = "macos") {
+            h.key(Key::M, Modifiers::NONE);
+            assert_eq!(h.app.hint(), "Select objects to move, then pick two points. Ctrl = toggle Copy, Alt = toggle Auto-fold, hold Shift = Lock inference.");
+        }
+    }
+
+    // XFORM-002, XFORM-004, XFORM-005, XFORM-012, UNDO-001
+    #[test]
+    fn xform_004_moving_an_edge_or_vertex_stretches_the_face() {
+        let mut h = Harness::new();
+        ground_rect(&mut h, &[]);
+        let before = h.app.mesh.clone();
+        h.key(Key::M, Modifiers::NONE);
+        // The right edge, picked at its midpoint, moved along the red axis.
+        h.click_at(DVec3::new(1000.0, 400.0, 0.0));
+        assert!(h.app.hint().starts_with("Pick destination"));
+        h.hover(DVec3::new(1500.0, 400.0, 0.0));
+        assert!(!h.app.mover.preview(&h.app.mesh).is_empty() && h.app.mesh == before, "a preview only");
+        h.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(h.app.mesh, before, "XFORM-012");
+        h.click_at(DVec3::new(1000.0, 400.0, 0.0));
+        h.click_at(DVec3::new(1500.0, 400.0, 0.0));
+        assert_eq!(h.app.mesh.faces().len(), 1);
+        assert!((h.app.mesh.bounds().unwrap().1.x - 1500.0).abs() < 0.01, "a cursor position is only so exact");
+        h.type_text("300");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert!((h.app.mesh.bounds().unwrap().1.x - 1300.0).abs() < 1e-6, "the typed distance redoes the move");
+        assert_eq!(h.app.steps.names(), (Some("Move"), None));
+        h.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!(h.app.mesh, before, "one step");
+        // A corner, picked at its endpoint, moved 200 mm along the green axis by a typed distance.
+        h.click_at(DVec3::new(1000.0, 800.0, 0.0));
+        h.hover(DVec3::new(1000.0, 1000.0, 0.0));
+        h.type_text("200");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert!(near(&h, DVec3::new(1000.0, 1000.0, 0.0)) && near(&h, DVec3::new(1000.0, 0.0, 0.0)));
+        assert_eq!(h.app.mesh.faces().len(), 1);
+    }
+
+    // XFORM-003
+    #[test]
+    fn xform_003_a_bending_move_is_refused_until_auto_fold() {
+        let mut h = Harness::new();
+        pushpull_scene(&mut h);
+        let before = h.app.mesh.clone();
+        h.key(Key::M, Modifiers::NONE);
+        h.click_at(DVec3::new(3000.0, 800.0, 1000.0));
+        h.key(Key::ArrowUp, Modifiers::NONE);
+        h.hover(DVec3::new(3000.0, 800.0, 1300.0));
+        h.type_text("300");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(h.app.mesh, before);
+        assert_eq!(h.app.hint(), BENT);
+        assert!(h.app.mover.from().is_some(), "the move goes on");
+        h.modifiers = if cfg!(target_os = "macos") { Modifiers::MAC_CMD } else { Modifiers::ALT };
+        h.frame(vec![]);
+        h.modifiers = Modifiers::NONE;
+        h.frame(vec![]);
+        assert!(h.app.mover.fold, "a tap turns auto-fold on");
+        h.type_text("300");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert!(near(&h, DVec3::new(3000.0, 800.0, 1300.0)));
+        assert_eq!(h.app.mesh.faces().len(), before.faces().len() + 1, "the top folds in two");
+        assert_ne!(h.app.hint(), BENT);
+    }
+
+    // XFORM-006, PUSH-006
+    #[test]
+    fn xform_006_a_ctrl_tap_toggles_copy_and_ctrl_z_does_not() {
+        let mut t = Tap::default();
+        assert!(!t.update(true, false) && t.update(false, false), "pressed and released alone");
+        assert!(!t.update(true, false) && !t.update(true, true) && !t.update(false, false), "with a key between");
+        assert!(!t.update(true, true) && !t.update(false, false), "with a key in the same frame");
+        let mut h = Harness::new();
+        pushpull_scene(&mut h);
+        for (key, copy) in [(Key::P, (|a: &App| a.push.copy) as fn(&App) -> bool), (Key::M, |a| a.mover.copy), (Key::Q, |a| a.rotate.copy)] {
+            h.key(key, Modifiers::NONE);
+            tap_copy(&mut h);
+            assert!(copy(&h.app), "{key:?}: a tap turns copying on");
+            let ctrl = if cfg!(target_os = "macos") { Modifiers::ALT } else { Modifiers::CTRL };
+            h.modifiers = ctrl;
+            h.frame(vec![]);
+            h.key(Key::Z, ctrl | Modifiers::COMMAND);
+            h.modifiers = Modifiers::NONE;
+            h.frame(vec![]);
+            assert!(copy(&h.app), "{key:?}: Ctrl+Z leaves copying alone");
+            tap_copy(&mut h);
+            assert!(!copy(&h.app), "{key:?}: another tap turns it off");
+        }
+    }
+
+    // XFORM-006, XFORM-007, UNDO-001
+    #[test]
+    fn xform_007_a_copy_then_5x_and_slash_5() {
+        let mut h = Harness::new();
+        ground_rect(&mut h, &[]);
+        let before = h.app.mesh.clone();
+        h.key(Key::M, Modifiers::NONE);
+        h.key(Key::A, Modifiers::COMMAND);
+        tap_copy(&mut h);
+        h.click_at(DVec3::ZERO);
+        h.hover(DVec3::new(1500.0, 0.0, 0.0));
+        h.type_text("1500");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(h.app.mesh.faces().len(), 2, "the copy leaves the original");
+        h.type_text("5x");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(h.app.mesh.faces().len(), 6);
+        assert!(near(&h, DVec3::new(7500.0, 0.0, 0.0)));
+        h.type_text("/5");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert!([300.0, 600.0, 900.0, 1200.0, 1500.0].iter().all(|&x| near(&h, DVec3::new(x, 0.0, 0.0))) && !near(&h, DVec3::new(7500.0, 0.0, 0.0)));
+        h.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!(h.app.mesh, before, "the copy and its arrays are one step");
+        assert!(h.app.mover.copy, "copying stays on");
+    }
+
+    // XFORM-008, XFORM-009
+    #[test]
+    fn xform_009_rotate_by_clicks_typed_angle_and_slope() {
+        let mut h = Harness::new();
+        ground_rect(&mut h, &[]);
+        h.key(Key::Q, Modifiers::NONE);
+        h.key(Key::ArrowRight, Modifiers::NONE);
+        assert_eq!(h.app.rotate.locked, Some(DVec3::X));
+        h.key(Key::ArrowRight, Modifiers::NONE);
+        assert_eq!(h.app.rotate.locked, None, "the same arrow frees it");
+        h.key(Key::A, Modifiers::COMMAND);
+        h.click_at(DVec3::ZERO);
+        h.click_at(DVec3::new(1000.0, 0.0, 0.0));
+        h.hover(DVec3::new(0.0, 1000.0, 0.0));
+        assert!(h.app.measurement().1.starts_with("90.0"), "{:?}", h.app.measurement());
+        h.type_text("90");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert!(near(&h, DVec3::new(-800.0, 1000.0, 0.0)), "turned a quarter counter-clockwise");
+        h.type_text("3:12");
+        h.key(Key::Enter, Modifiers::NONE);
+        let a = 3f64.atan2(12.0);
+        assert!(near(&h, DVec3::new(1000.0 * a.cos(), 1000.0 * a.sin(), 0.0)));
+        assert_eq!(h.app.steps.names(), (Some("Rotate"), None));
+    }
+
+    // XFORM-010, XFORM-011
+    #[test]
+    fn xform_011_scale_from_a_grip_by_a_typed_factor() {
+        let mut h = Harness::new();
+        ground_rect(&mut h, &[]);
+        h.key(Key::S, Modifiers::NONE);
+        h.click_at(DVec3::new(500.0, 400.0, 0.0));
+        assert_eq!(h.app.selection.len(), 1, "a click selects");
+        h.click_at(DVec3::new(1000.0, 800.0, 0.0));
+        assert!(h.app.hint().starts_with("Move to scale"));
+        h.type_text("2");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(h.app.mesh.bounds().unwrap(), (DVec3::ZERO, DVec3::new(2000.0, 1600.0, 0.0)), "about the opposite corner");
+        h.type_text("1.5m");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert!((h.app.mesh.bounds().unwrap().1.length() - 1500.0).abs() < 1e-6, "the diagonal is 1.5 m");
+        assert_eq!(h.app.steps.names(), (Some("Scale"), None));
+        // A click on the fixed corner, a factor of zero, changes nothing.
+        let mut h = Harness::new();
+        ground_rect(&mut h, &[]);
+        let before = h.app.mesh.clone();
+        h.key(Key::S, Modifiers::NONE);
+        h.click_at(DVec3::new(500.0, 400.0, 0.0));
+        h.click_at(DVec3::new(1000.0, 800.0, 0.0));
+        h.click_at(DVec3::ZERO);
+        assert_eq!(h.app.mesh, before);
+        h.key(Key::Escape, Modifiers::NONE);
+        // Ctrl held scales about the centre; Shift held makes an edge grip scale uniformly.
+        h.modifiers = if cfg!(target_os = "macos") { Modifiers::ALT } else { Modifiers::CTRL } | Modifiers::SHIFT;
+        h.click_at(DVec3::new(1000.0, 400.0, 0.0));
+        h.type_text("2");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(h.app.mesh.bounds().unwrap(), (DVec3::new(-500.0, -400.0, 0.0), DVec3::new(1500.0, 1200.0, 0.0)));
     }
 }

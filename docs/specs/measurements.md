@@ -10,7 +10,7 @@ Purpose: the user types exact values for the active tool, such as a line's lengt
 
 ### MEAS-001: Typing without clicking
 Status: approved
-While the active tool takes a value, typing a digit, `.` or `-` SHALL start a value in the Measurements box. Once a value is started, every typed character SHALL go to it, so letters such as unit suffixes do not start tools. Backspace SHALL delete the last character, Enter SHALL apply the value to the tool, and Esc SHALL discard it along with the operation in progress.
+While the active tool takes a value, typing a digit, `.` or `-`, or `/` in a tool that takes a copy count, SHALL start a value in the Measurements box. Once a value is started, every typed character SHALL go to it, so letters such as unit suffixes do not start tools. Backspace SHALL delete the last character, Enter SHALL apply the value to the tool, and Esc SHALL discard it along with the operation in progress.
 
 ### MEAS-002: Lengths
 Status: approved

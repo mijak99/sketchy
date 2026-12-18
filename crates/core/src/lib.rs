@@ -7,5 +7,6 @@ pub mod mesh;
 pub mod pushpull;
 pub mod select;
 pub mod shapes;
+pub mod transform;
 pub mod undo;
 pub mod units;

@@ -45,6 +45,15 @@ Only regions with one of the added edges on a cycle change. Such a region keeps 
 4. Each face with a vertex on the push's segments whose interior point lies in one of the listed polygons is checked against the mesh from before: where no face lay there it is turned to face the way listed; where a face facing the other way lay there, it is erased, which is how pushing onto a parallel face cuts a hole and pushing a box's top down lowers it. A face in none of the polygons where no face was (filling a hole of the moved face) is erased too.
 5. Edges along the push's segments left with no face are erased; edges from a vertex between two segments of one curve are softened; and edges along the segments between two faces facing the same way are erased, so the faces merge (MESH-012) and a box pulled taller keeps no line round it.
 
+## Transform
+
+`Mesh::transform(items, transforms, copy, fold)` (in `transform.rs`) moves, rotates or scales by redrawing, as Push/Pull does, rather than moving vertices in place, so geometry it lands on merges and splits as drawn geometry does:
+
+1. The moved vertices are those of the items. Without copying, every edge and face with a moved vertex is redrawn, so what joins the items stretches; when copying, only the items' own edges and faces are, once per transform.
+2. Each redrawn face's loops, with moved vertices transformed, are checked for flatness. A flat one is listed as a polygon with the way it should face: the normal its loop runs counter-clockwise about, turned round when the transform mirrors. One that would bend refuses the whole transform unless folding, when its triangles are listed instead and their diagonals drawn as fold edges.
+3. Without copying, the redrawn edges are erased (losing the redrawn faces); then each is added again transformed, naming a transformed copy of its curve when the whole curve moves by a rigid or uniform transform, and the fold edges are added.
+4. Each face on the added edges is turned the way the listed polygon it lies in faces, where no face other than a redrawn one lay before; one in no polygon where no face lay is erased, as is a face a copy's edges alone would close. Hidden and soft states return to the redrawn edges, and fold edges left between two faces in one plane are erased.
+
 ## Drawing and picking
 
 `Mesh::triangles` triangulates a face for the renderer: its loops are projected onto the coordinate plane most nearly parallel to it and triangulated with earcut ([ADR 0004](../adr/0004-earcut-face-triangulation.md)), each triangle turned to run counter-clockwise about the face's normal. `Mesh::face_contains` tests a point in a face's plane against its loops with the exact winding test, for picking faces with a ray.
@@ -59,6 +68,7 @@ Only regions with one of the added edges on a cycle change. Such a region keeps 
 
 - Snapping, crossing tests and face finding scan the whole mesh, so an edit costs time linear in the mesh's size. A spatial index over vertices and edges is the way to faster edits on large meshes.
 - The debug invariant check is quadratic in the number of edges.
+- A transform redraws every edge on a moved vertex, so it costs as much as drawing them, and judges each face it forms by one interior point, as Push/Pull does.
 - Push/Pull finds the vertices, faces and edges of the push by testing each against its segments, in time proportional to the mesh times the face's edges, and tests each face it finds against every face from before.
 - A face that only partly coincides with an existing face is judged by one interior point. Curved side faces are drawn flat-shaded; their soft edges are hidden but the shading is not smoothed.
 - Two edges that each lie within the tolerance of a plane but pass each other farther apart than the tolerance are not split, though they cross in the projection; face finding in that plane then sees a graph that does not lie flat and may miss faces there.

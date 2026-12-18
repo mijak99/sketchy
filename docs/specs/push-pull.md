@@ -53,7 +53,7 @@ Where a side face or the moved face comes to lie on an existing face facing the 
 
 ### PUSH-006: Copy
 Status: approved
-Pressing Ctrl (Option on macOS) SHALL toggle copying, shown by a + at the cursor. A copying push or pull SHALL leave the original face in place and keep the existing faces it meets.
+Pressing and releasing Ctrl (Option on macOS) with no other key pressed in between SHALL toggle copying, shown by a + at the cursor (XFORM-006). A copying push or pull SHALL leave the original face in place and keep the existing faces it meets.
 
 ### PUSH-007: Curved sides
 Status: approved

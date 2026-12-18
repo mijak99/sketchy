@@ -12,7 +12,21 @@ The shape tools (Rectangle, Rotated Rectangle, Circle, Polygon, Arc, 2 Point Arc
 
 ## Push/Pull
 
-The Push/Pull tool (`pushpull::PushPullTool` in the app) starts on a press over a face and keeps the face, the pressed point and `Mesh::pull_direction`. Each frame the inference engine runs with no reference point; a point inference, or a point on a face out of the pushed face's plane, sets the distance level with it, and otherwise the distance is the point of the line through the pressed point along the direction that shows nearest the cursor (`inference::screen_nearest`). The preview is the face's outline moved by the distance and the side edges, drawn over the viewport. A click or the release of a drag commits `Mesh::push_pull`; a typed value commits or, after a commit, replays it from the mesh before it, as the other tools do. Ctrl (Option on macOS) toggles copying on its press. A double-click is two clicks, the second ending a push that went nowhere, and then applies the last distance to the face under the cursor.
+The Push/Pull tool (`pushpull::PushPullTool` in the app) starts on a press over a face and keeps the face, the pressed point and `Mesh::pull_direction`. Each frame the inference engine runs with no reference point; a point inference, or a point on a face out of the pushed face's plane, sets the distance level with it, and otherwise the distance is the point of the line through the pressed point along the direction that shows nearest the cursor (`inference::screen_nearest`). The preview is the face's outline moved by the distance and the side edges, drawn over the viewport. A click or the release of a drag commits `Mesh::push_pull`; a typed value commits or, after a commit, replays it from the mesh before it, as the other tools do. A tap of Ctrl (Option on macOS) toggles copying (see Modifier taps). A double-click is two clicks, the second ending a push that went nowhere, and then applies the last distance to the face under the cursor.
+
+## Move, Rotate and Scale
+
+The three tools live in the app's `transform` module (`MoveTool`, `RotateTool`, `ScaleTool`) and share one op in `sketchy-core`, `Mesh::transform`, which takes what is transformed (`transform::Items`: vertices, edges and faces) and one affine transform per copy. What a tool transforms is fixed when its operation starts: the selection, else what is under the cursor (`App::target`).
+
+- **Move** keeps the items and the pressed point, runs the inference with that point as the reference (so Shift and the arrows lock as in Line), and commits the translation to the inferred point. A refused move (`transform::Bent`) stays under way and the status bar says why until the next commit or Esc.
+- **Rotate** places its protractor on the face under the cursor, else the ground, or the plane an arrow key locked, turned to face the camera so a counter-clockwise turn on screen is positive. Its second and third points are projected onto that plane as a shape's points are (`App::onto_plane`); the angle is the signed angle between them about the normal.
+- **Scale** shows grips on the axis-aligned box of the selection (`Mesh::bounds_of`); the factor is measured along the line from the fixed point through the pressed grip, the point of that line nearest the cursor unless a point inference sets it level.
+
+After a commit each tool keeps the mesh from before it, its items and its parameters; a typed value changes a parameter or, after a copy, the copy count, and replays the transform from that mesh, so the result is one undo step. An array is the list of multiples of the copy's transform: `1..=n` for `nx`, `k/n` for `/n`.
+
+## Modifier taps
+
+Copy (Ctrl, Option on macOS) and Move's auto-fold (Alt, Command on macOS) toggle on a tap: the modifier pressed and released with no other key pressed in between. `ui::Tap` watches each frame's modifier state and key events, so Ctrl+Z or Ctrl+C never toggles copying; the app applies a tap to the active tool.
 
 ## Selection
 
