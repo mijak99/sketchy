@@ -35,6 +35,16 @@ Only regions with one of the added edges on a cycle change. Such a region keeps 
 3. Face finding runs in each recorded plane, filling only regions every one of whose half-edges a lost face covered: two coplanar faces the erased edge divided become one, while a region one of whose sides was empty before stays empty. The new face faces as the lost face along its outer boundary did.
 4. At each end of an erased edge left joining exactly two collinear edges with the same states, the two edges become one.
 
+## Push/Pull
+
+`Mesh::push_pull(face, distance, copy)` (in `pushpull.rs`) builds on the two edits above rather than editing loops itself:
+
+1. It lists the faces the push makes, as polygons: the moved face, a side quad for each half-edge of the face's loops, and for a face with empty space behind it (a ray back from its interior meets no face, or the front of one) the face itself left behind. Each has the way it should face: out of the material when it adds material (pulling out, or any face with empty space behind it), into the space left when it removes it (pushing in).
+2. Unless copying, or the face has empty space behind it, the face is erased (only the face).
+3. The moved loops are added with `add_polyline`, a run of edges on one curve at a time so the moved run names a moved copy of the curve, then an edge from each vertex to its moved place. Face finding forms the new faces and splits the existing faces they lie on.
+4. Each face with a vertex on the push's segments whose interior point lies in one of the listed polygons is checked against the mesh from before: where no face lay there it is turned to face the way listed; where a face facing the other way lay there, it is erased, which is how pushing onto a parallel face cuts a hole and pushing a box's top down lowers it. A face in none of the polygons where no face was (filling a hole of the moved face) is erased too.
+5. Edges along the push's segments left with no face are erased; edges from a vertex between two segments of one curve are softened; and edges along the segments between two faces facing the same way are erased, so the faces merge (MESH-012) and a box pulled taller keeps no line round it.
+
 ## Drawing and picking
 
 `Mesh::triangles` triangulates a face for the renderer: its loops are projected onto the coordinate plane most nearly parallel to it and triangulated with earcut ([ADR 0004](../adr/0004-earcut-face-triangulation.md)), each triangle turned to run counter-clockwise about the face's normal. `Mesh::face_contains` tests a point in a face's plane against its loops with the exact winding test, for picking faces with a ray.
@@ -49,4 +59,6 @@ Only regions with one of the added edges on a cycle change. Such a region keeps 
 
 - Snapping, crossing tests and face finding scan the whole mesh, so an edit costs time linear in the mesh's size. A spatial index over vertices and edges is the way to faster edits on large meshes.
 - The debug invariant check is quadratic in the number of edges.
+- Push/Pull finds the vertices, faces and edges of the push by testing each against its segments, in time proportional to the mesh times the face's edges, and tests each face it finds against every face from before.
+- A face that only partly coincides with an existing face is judged by one interior point. Curved side faces are drawn flat-shaded; their soft edges are hidden but the shading is not smoothed.
 - Two edges that each lie within the tolerance of a plane but pass each other farther apart than the tolerance are not split, though they cross in the projection; face finding in that plane then sees a graph that does not lie flat and may miss faces there.

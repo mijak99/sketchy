@@ -2,6 +2,7 @@
 //! offscreen and saves it instead of opening a window.
 
 mod line;
+mod pushpull;
 mod render;
 mod shapes;
 mod ui;
@@ -339,6 +340,58 @@ mod tests {
         frames.push(vec![]);
         screenshot(OUT, &mut app, frames);
         assert_eq!(app.mesh.curves().len(), 3);
+    }
+
+    /// A box pulled from a rectangle by a typed distance, a cylinder double-clicked up from a circle
+    /// on its top, a window pushed through its front and its right side being pulled; saves the window to
+    /// target/push-pull.png for a look against modeler-ux.md.
+    #[test]
+    #[ignore = "needs a GPU; writes target/push-pull.png"]
+    fn push_pull_screenshot() {
+        const OUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/push-pull.png");
+        let mut app = ui::App::default();
+        screenshot(OUT, &mut app, vec![]);
+        let key = |key| [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }).to_vec();
+        let typed = |s: &str| s.chars().map(|c| Event::Text(c.to_string())).collect::<Vec<_>>();
+        let mut frames = Vec::new();
+        let press = |frames: &mut Vec<Vec<Event>>, pos| {
+            for pressed in [true, false] {
+                frames.push(vec![Event::PointerMoved(pos), Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+            }
+        };
+        let click = |frames: &mut Vec<Vec<Event>>, p: glam::DVec3| {
+            let pos = app.to_screen(p).expect("in view");
+            frames.push(vec![Event::PointerMoved(pos)]);
+            press(frames, pos);
+        };
+        frames.push(key(Key::R));
+        click(&mut frames, dvec3(0.0, 0.0, 0.0));
+        click(&mut frames, dvec3(2000.0, 1500.0, 0.0));
+        frames.push(key(Key::P));
+        click(&mut frames, dvec3(1000.0, 750.0, 0.0));
+        frames.push(typed("1000"));
+        frames.push(key(Key::Enter));
+        frames.push(key(Key::C));
+        click(&mut frames, dvec3(1000.0, 750.0, 1000.0));
+        click(&mut frames, dvec3(1400.0, 750.0, 1000.0));
+        frames.push(key(Key::P));
+        // A double-click on the circle repeats 1000 mm.
+        click(&mut frames, dvec3(1000.0, 750.0, 1000.0));
+        press(&mut frames, app.to_screen(dvec3(1000.0, 750.0, 1000.0)).expect("in view"));
+        frames.push(key(Key::R));
+        click(&mut frames, dvec3(300.0, 0.0, 200.0));
+        click(&mut frames, dvec3(800.0, 0.0, 700.0));
+        frames.push(key(Key::P));
+        click(&mut frames, dvec3(550.0, 0.0, 450.0));
+        frames.push(vec![Event::PointerMoved(app.to_screen(dvec3(550.0, 500.0, 450.0)).expect("in view"))]);
+        frames.push(typed("1500"));
+        frames.push(key(Key::Enter));
+        // The right side being pulled out.
+        click(&mut frames, dvec3(2000.0, 750.0, 500.0));
+        frames.push(vec![Event::PointerMoved(app.to_screen(dvec3(2600.0, 750.0, 500.0)).expect("in view"))]);
+        frames.push(vec![]);
+        screenshot(OUT, &mut app, frames);
+        assert!(app.mesh.edges().iter().any(|e| e.soft), "the cylinder's sides are smooth");
     }
 
 }

@@ -257,12 +257,7 @@ impl<'a> Scene<'a> {
     /// where the line meets the plane of rays through the screen perpendicular from the cursor
     /// to the line's image. `None` when the line shows as a point.
     fn screen_nearest(&self, p: DVec3, u: DVec3) -> Option<f64> {
-        let c = self.probe.camera;
-        let f = c.forward();
-        let image = if c.perspective { (p - c.eye).cross(u).cross(f) } else { u - f * u.dot(f) };
-        let n = self.d.cross(f.cross(image));
-        let den = u.dot(n);
-        (den.abs() > 1e-12 * u.length() * n.length()).then(|| (self.o - p).dot(n) / den)
+        screen_nearest(self.probe, p, u)
     }
 
     /// The visible point on one of `edges` nearest the cursor within the radius.
@@ -279,6 +274,19 @@ impl<'a> Scene<'a> {
             .filter(|c| !self.occluded(c.1))
             .min_by(|x, y| x.0.total_cmp(&y.0))
     }
+}
+
+/// The parameter of the point of line p + s·u that shows nearest the cursor on screen: where the
+/// line meets the plane of rays through the screen perpendicular from the cursor to the line's
+/// image. `None` when the line shows as a point.
+pub fn screen_nearest(probe: &Probe, p: DVec3, u: DVec3) -> Option<f64> {
+    let c = probe.camera;
+    let (o, d) = c.ray(probe.ndc, probe.aspect);
+    let f = c.forward();
+    let image = if c.perspective { (p - c.eye).cross(u).cross(f) } else { u - f * u.dot(f) };
+    let n = d.cross(f.cross(image));
+    let den = u.dot(n);
+    (den.abs() > 1e-12 * u.length() * n.length()).then(|| (o - p).dot(n) / den)
 }
 
 /// The parameters of the closest points of lines p + s·u and o + t·d; `None` when parallel.

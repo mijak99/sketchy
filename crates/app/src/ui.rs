@@ -3,13 +3,14 @@
 use egui::{Color32, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
 use glam::{DVec2, DVec3};
 use sketchy_core::camera::{Camera, StandardView};
-use sketchy_core::inference::{Arrow, DWELL, Engine, Inference, Kind, MeshIndex, Probe, pick, pick_entity};
+use sketchy_core::inference::{Arrow, DWELL, Engine, Inference, Kind, MeshIndex, Probe, pick, pick_entity, screen_nearest};
 use sketchy_core::mesh::{Edge, EdgeId, Mesh, TOLERANCE};
 use sketchy_core::select::{self, Entity, Op, Selection};
 use sketchy_core::undo::History;
 use sketchy_core::units::{format_length, parse_length};
 
 use crate::line::{Commit, LineTool};
+use crate::pushpull::PushPullTool;
 use crate::shapes::{Shape, ShapeTool, Typed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +20,7 @@ pub enum Tool {
     Eraser,
     Line,
     Shape(Shape),
+    PushPull,
     Orbit,
     Pan,
     Zoom,
@@ -48,7 +50,7 @@ pub const TOOLBAR: &[&[Button]] = &[
     ],
     &[("C", "Circle", "C", Some(Action::Tool(Tool::Shape(Shape::Circle)))), ("Po", "Polygon", "", Some(Action::Tool(Tool::Shape(Shape::Polygon))))],
     &[("A", "Arc", "", Some(Action::Tool(Tool::Shape(Shape::Arc)))), ("2A", "2 Point Arc", "A", Some(Action::Tool(Tool::Shape(Shape::TwoPointArc))))],
-    &[("M", "Move", "M", None), ("P", "Push/Pull", "P", None)],
+    &[("M", "Move", "M", None), ("P", "Push/Pull", "P", Some(Action::Tool(Tool::PushPull)))],
     &[("Q", "Rotate", "Q", None), ("FM", "Follow Me", "", None)],
     &[("Sc", "Scale", "S", None), ("F", "Offset", "F", None)],
     &[("T", "Tape Measure", "T", None), ("D", "Dimensions", "", None)],
@@ -183,10 +185,13 @@ pub struct App {
     engine: Engine,
     line: LineTool,
     shape: ShapeTool,
+    push: PushPullTool,
     /// The cursor's inference while a drawing tool is active.
     inference: Option<Inference>,
     /// Shift or Alt was down in the last frame.
     lock_held: bool,
+    /// Push/Pull's copy modifier was down in the last frame.
+    copy_held: bool,
     /// Text typed into the Measurements box, and whether it failed to apply.
     typed: String,
     typed_bad: bool,
@@ -217,8 +222,10 @@ impl Default for App {
             engine: Engine::default(),
             line: LineTool::default(),
             shape: ShapeTool::new(Shape::Rectangle),
+            push: PushPullTool::default(),
             inference: None,
             lock_held: false,
+            copy_held: false,
             typed: String::new(),
             typed_bad: false,
             selection: Selection::new(),
@@ -234,6 +241,7 @@ pub fn hint(tool: Tool) -> &'static str {
     match tool {
         Tool::Line => "Select start point.",
         Tool::Shape(s) => ShapeTool::new(s).hint(),
+        Tool::PushPull => PushPullTool::default().hint(),
         Tool::Select => "Select objects. Shift to extend select. Drag mouse to select multiple.",
         Tool::Lasso => {
             "Drag a loop around objects: clockwise selects what is inside, counter-clockwise what it touches. Shift = Toggle, Alt = Add, Shift+Alt = Subtract."
@@ -302,6 +310,7 @@ impl App {
         self.escape();
         self.line = LineTool::default();
         self.shape.forget();
+        self.push.forget();
     }
 
     /// Undo (`redo` false) or Redo (UNDO-002).
@@ -384,13 +393,14 @@ impl App {
                 "Select end point or enter value. Shift or Alt = Lock inference, Arrows = Lock direction."
             }
             Tool::Shape(_) => self.shape.hint(),
+            Tool::PushPull => self.push.hint(),
             t => hint(t),
         }
     }
 
     /// The tool takes values typed into the Measurements box (MEAS-001).
     fn takes_values(&self) -> bool {
-        matches!(self.tool, Tool::Line | Tool::Shape(_))
+        matches!(self.tool, Tool::Line | Tool::Shape(_) | Tool::PushPull)
     }
 
     /// The tool's next point starts from: the line's start, or the shape's last click.
@@ -451,6 +461,20 @@ impl App {
 
     /// Enter in the Measurements box: applies the typed value to the active tool.
     fn apply_typed(&mut self) {
+        if self.tool == Tool::PushPull {
+            let before = self.mesh.clone();
+            let committed = self.push.typed(&mut self.mesh, &self.typed);
+            match committed {
+                Some(Commit::New) => self.commit("Push/Pull", before),
+                Some(Commit::Amend) => self.mesh_changed(),
+                None => {}
+            }
+            self.typed_bad = committed.is_none();
+            if !self.typed_bad {
+                self.typed.clear();
+            }
+            return;
+        }
         if let Tool::Shape(s) = self.tool {
             let typed = self.shape.typed(&mut self.mesh, &self.typed);
             match typed {
@@ -489,6 +513,7 @@ impl App {
     fn escape(&mut self) {
         self.line.escape();
         self.shape.escape();
+        self.push.escape();
         self.marked = None;
         self.outline = None;
         self.line_moved();
@@ -507,6 +532,8 @@ impl App {
             Action::Tool(t) => {
                 if t != self.tool {
                     self.line = LineTool::default();
+                    self.push.forget();
+                    self.push.copy = false;
                     if let Tool::Shape(s) = t {
                         self.shape = ShapeTool::new(s);
                     }
@@ -619,6 +646,7 @@ impl App {
                                 (Key::R, false) => Action::Tool(Tool::Shape(Shape::Rectangle)),
                                 (Key::C, false) => Action::Tool(Tool::Shape(Shape::Circle)),
                                 (Key::A, false) => Action::Tool(Tool::Shape(Shape::TwoPointArc)),
+                                (Key::P, false) => Action::Tool(Tool::PushPull),
                                 (Key::O, false) => Action::Tool(Tool::Orbit),
                                 (Key::H, false) => Action::Tool(Tool::Pan),
                                 (Key::Z, false) => Action::Tool(Tool::Zoom),
@@ -748,6 +776,8 @@ impl App {
         match self.tool {
             Tool::Zoom => ("Field of View", format!("{:.2} deg", self.camera.fov_deg)),
             Tool::Line if !self.typed.is_empty() => ("Length", self.typed.clone()),
+            Tool::PushPull if !self.typed.is_empty() => ("Distance", self.typed.clone()),
+            Tool::PushPull => ("Distance", format_length(self.push.shown().abs())),
             Tool::Shape(_) => {
                 let (label, value) = self.shape.measurement();
                 (label, if self.typed.is_empty() { value } else { self.typed.clone() })
@@ -857,6 +887,7 @@ impl App {
             Tool::Line | Tool::Shape(_) => self.line_input(ui, &response, latest, mods, time),
             Tool::Select | Tool::Lasso => self.select_input(ui, &response, press, latest, mods),
             Tool::Eraser => self.eraser_input(ui, &response, latest, mods),
+            Tool::PushPull => self.pushpull_input(ui, &response, latest, mods, time),
             _ => {}
         }
     }
@@ -1022,6 +1053,71 @@ impl App {
         self.inference = Some(inf);
     }
 
+    /// The Push/Pull tool's pointer input: a press on a face starts, the cursor sets the distance,
+    /// and a click or the release ending a drag commits (PUSH-002, PUSH-003, PUSH-006, PUSH-009).
+    fn pushpull_input(&mut self, ui: &egui::Ui, response: &egui::Response, pointer: Option<Pos2>, mods: Modifiers, time: f64) {
+        let copy = if cfg!(target_os = "macos") { mods.alt } else { mods.ctrl };
+        if copy && !self.copy_held {
+            self.push.copy = !self.push.copy;
+        }
+        self.copy_held = copy;
+        let Some(pos) = pointer.filter(|p| self.viewport.contains(*p)) else { return };
+        let face = match self.entity_at(pos, |_| false) {
+            Some(Entity::Face(f)) => Some(f),
+            _ => None,
+        };
+        let pressed = response.hovered() && ui.input(|i| i.pointer.primary_pressed());
+        if response.double_clicked_by(PointerButton::Primary)
+            && let Some(f) = face
+        {
+            let before = self.mesh.clone();
+            if self.push.double_click(&mut self.mesh, f).is_some() {
+                self.commit("Push/Pull", before);
+            }
+        }
+        let painter = ui.painter();
+        if let Some((from, dir)) = self.push.line() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(DWELL));
+            let probe = probe(&self.camera, self.viewport, pos);
+            let mut inf = self.engine.infer(&self.mesh, &self.index, &probe, time);
+            // A point, or a face out of the pushed face's plane, sets the distance level with it (PUSH-003).
+            let level = (inf.point - from).dot(dir);
+            let point = matches!(inf.kind, Kind::Endpoint | Kind::Midpoint | Kind::Intersection | Kind::OnEdge);
+            if !point && !(inf.kind == Kind::OnFace && level.abs() > TOLERANCE) {
+                inf.point = from + dir * screen_nearest(&probe, from, dir).unwrap_or(0.0);
+                inf.kind = Kind::Free;
+                inf.guides.clear();
+            }
+            self.push.hover(inf.point);
+            if pressed || response.drag_stopped_by(PointerButton::Primary) {
+                let before = self.mesh.clone();
+                if self.push.click(&mut self.mesh).is_some() {
+                    self.commit("Push/Pull", before);
+                }
+            }
+            self.draw_inference(painter, &inf, pos);
+            if self.inference.as_ref() != Some(&inf) {
+                ui.ctx().request_repaint();
+            }
+            self.inference = Some(inf);
+        } else if let Some(f) = face {
+            if pressed {
+                self.push.start(&self.mesh, f, self.point_under(pos));
+                ui.ctx().request_repaint();
+            }
+            // The face under the cursor is highlighted (PUSH-002).
+            for l in self.mesh.face_loops(f) {
+                let points: Option<Vec<Pos2>> = l.iter().chain(&l[..1]).map(|p| self.to_screen(p.0)).collect();
+                if let Some(points) = points {
+                    painter.add(egui::Shape::line(points, Stroke::new(2.0, SELECTED)));
+                }
+            }
+        }
+        if self.push.copy {
+            painter.text(pos + Vec2::new(10.0, -14.0), egui::Align2::LEFT_BOTTOM, "+", egui::FontId::proportional(16.0), Color32::BLACK);
+        }
+    }
+
     /// The inference's lines, the segment being drawn, the marker and the tooltip (INF-012).
     fn draw_inference(&self, painter: &egui::Painter, inf: &Inference, cursor: Pos2) {
         let width = if inf.locked { 3.0 } else { 1.5 };
@@ -1034,14 +1130,17 @@ impl App {
                 painter.line_segment([a, b], stroke);
             }
         }
-        // The segment or shape being drawn (LINE-003, SHAPE-008); a segment takes its inference's colour.
-        let preview = match self.tool {
-            Tool::Shape(_) => self.shape.preview(),
-            _ => self.line.start.map(|s| vec![s, inf.point]).unwrap_or_default(),
+        // The segment, shape or push being drawn (LINE-003, SHAPE-008, PUSH-002); a segment takes its inference's colour.
+        let previews = match self.tool {
+            Tool::Shape(_) => vec![self.shape.preview()],
+            Tool::PushPull => self.push.preview(&self.mesh).iter().map(|s| s.to_vec()).collect(),
+            _ => vec![self.line.start.map(|s| vec![s, inf.point]).unwrap_or_default()],
         };
-        let colour = if preview.len() == 2 { segment_colour(preview[0], inf) } else { Color32::BLACK };
-        if let Some(points) = preview.iter().map(|&p| self.to_screen(p)).collect::<Option<Vec<Pos2>>>() {
-            painter.add(egui::Shape::line(points, Stroke::new(width, colour)));
+        for preview in previews {
+            let colour = if preview.len() == 2 && self.tool == Tool::Line { segment_colour(preview[0], inf) } else { Color32::BLACK };
+            if let Some(points) = preview.iter().map(|&p| self.to_screen(p)).collect::<Option<Vec<Pos2>>>() {
+                painter.add(egui::Shape::line(points, Stroke::new(width, colour)));
+            }
         }
         let Some(p) = self.to_screen(inf.point) else { return };
         let (marker, colour) = shown_as(inf.kind);
@@ -1960,4 +2059,101 @@ mod tests {
         assert!(h.app.mesh.vertices().iter().all(|v| v.pos.z.abs() < 1e-6));
     }
 
+    /// A 1000 × 800 mm rectangle at the origin and a 1000 mm high box beside it, seen from the iso view.
+    fn pushpull_scene(h: &mut Harness) -> Mesh {
+        for x in [0.0, 2000.0] {
+            let p = [(0.0, 0.0), (1000.0, 0.0), (1000.0, 800.0), (0.0, 800.0), (0.0, 0.0)];
+            h.app.mesh.add_polyline(&p.map(|(a, b)| DVec3::new(x + a, b, 0.0)), None);
+        }
+        assert!(h.app.mesh.push_pull(sketchy_core::mesh::FaceId(1), 1000.0, false));
+        h.app.mesh_changed();
+        h.app.run(Action::ZoomExtents);
+        h.frame(vec![]);
+        h.key(Key::P, Modifiers::NONE);
+        h.app.mesh.clone()
+    }
+
+    fn has_vertex(h: &Harness, p: DVec3) -> bool {
+        h.app.mesh.vertices().iter().any(|v| v.pos.distance(p) < 1e-6)
+    }
+
+    // PUSH-001
+    #[test]
+    fn push_001_p_key_button_menu_hint_and_label() {
+        let mut h = Harness::new();
+        h.key(Key::P, Modifiers::NONE);
+        assert_eq!(h.app.tool, Tool::PushPull);
+        assert_eq!(find("Push/Pull").3, Some(Action::Tool(Tool::PushPull)));
+        assert!(TOOLS_MENU.contains(&"Push/Pull"));
+        if !cfg!(target_os = "macos") {
+            assert_eq!(h.app.hint(), "Select a face to push or pull. Ctrl = copy face.");
+        }
+        assert_eq!(h.app.measurement(), ("Distance", "0 mm".to_owned()));
+    }
+
+    // PUSH-002, PUSH-003, PUSH-008, PUSH-010, UNDO-001
+    #[test]
+    fn push_002_click_move_click_pulls_level_with_an_inferred_corner() {
+        let mut h = Harness::new();
+        let before = pushpull_scene(&mut h);
+        h.click_at(DVec3::new(500.0, 400.0, 0.0));
+        assert!(h.app.hint().starts_with("Move to push or pull"));
+        h.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(h.app.mesh, before, "PUSH-010");
+        h.click_at(DVec3::new(500.0, 400.0, 0.0));
+        // On the box's front face, level with the point under the cursor.
+        h.hover(DVec3::new(2500.0, 0.0, 600.0));
+        assert_eq!(h.app.inference.as_ref().unwrap().kind, Kind::OnFace);
+        assert!(h.app.measurement().1.ends_with("600 mm"), "{:?}", h.app.measurement());
+        h.hover(DVec3::new(2000.0, 0.0, 1000.0));
+        assert_eq!(h.app.inference.as_ref().unwrap().kind, Kind::Endpoint);
+        assert_eq!(h.app.measurement(), ("Distance", "1000 mm".to_owned()));
+        assert_eq!(h.app.mesh, before, "the preview leaves the model alone");
+        h.click_at(DVec3::new(2000.0, 0.0, 1000.0));
+        assert!(has_vertex(&h, DVec3::new(0.0, 0.0, 1000.0)) && h.app.mesh.faces().len() == 12);
+        h.type_text("1500");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert!(has_vertex(&h, DVec3::new(0.0, 0.0, 1500.0)) && !has_vertex(&h, DVec3::new(0.0, 0.0, 1000.0)));
+        assert_eq!(h.app.steps.names(), (Some("Push/Pull"), None));
+        h.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!(h.app.mesh, before, "the amended push was one step");
+    }
+
+    // PUSH-002, PUSH-006
+    #[test]
+    fn push_006_ctrl_toggles_copying() {
+        let mut h = Harness::new();
+        let before = pushpull_scene(&mut h);
+        h.modifiers = Modifiers::CTRL;
+        h.frame(vec![]);
+        h.modifiers = Modifiers::NONE;
+        h.frame(vec![]);
+        assert!(h.app.push.copy, "a tap turns copying on");
+        // Dragged up from the box's top, released level with nothing in particular.
+        let (from, to) = (h.app.to_screen(DVec3::new(2500.0, 400.0, 1000.0)).unwrap(), h.app.to_screen(DVec3::new(2500.0, 400.0, 1400.0)).unwrap());
+        h.drag(PointerButton::Primary, from, to);
+        assert_eq!(h.app.mesh.faces().len(), before.faces().len() + 5, "the top stays, with a new top and four sides");
+        assert!((h.app.mesh.bounds().unwrap().1.z - 1400.0).abs() < 1.0);
+        h.modifiers = Modifiers::CTRL;
+        h.frame(vec![]);
+        h.modifiers = Modifiers::NONE;
+        h.frame(vec![]);
+        assert!(!h.app.push.copy, "another tap turns it off");
+    }
+
+    // PUSH-009
+    #[test]
+    fn push_009_double_click_repeats_the_last_distance() {
+        let mut h = Harness::new();
+        pushpull_scene(&mut h);
+        h.click_at(DVec3::new(2500.0, 400.0, 1000.0));
+        h.type_text("300");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(h.app.mesh.bounds().unwrap().1.z, 1300.0);
+        h.clicks(DVec3::new(500.0, 400.0, 0.0), 2);
+        assert!(has_vertex(&h, DVec3::new(0.0, 0.0, 300.0)), "the rectangle is pulled 300 mm too");
+        assert_eq!(h.app.mesh.faces().len(), 12);
+        h.key(Key::Z, Modifiers::COMMAND);
+        assert!(!has_vertex(&h, DVec3::new(0.0, 0.0, 300.0)) && h.app.mesh.bounds().unwrap().1.z == 1300.0, "one step");
+    }
 }

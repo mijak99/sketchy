@@ -272,6 +272,14 @@ impl Mesh {
         self.debug_check();
     }
 
+    /// Turns face `f` to face the other way.
+    pub fn reverse(&mut self, f: FaceId) {
+        let flip = |l: &Vec<HalfEdge>| -> Vec<HalfEdge> { l.iter().rev().map(|&h| HalfEdge { edge: h.edge, from: self.to(h) }).collect() };
+        let face = &self.faces[f.0];
+        let reversed = Face { normal: -face.normal, outer: flip(&face.outer), holes: face.holes.iter().map(flip).collect() };
+        self.faces[f.0] = reversed;
+    }
+
     /// Hides or shows edge `e` (MESH-014).
     pub fn set_hidden(&mut self, e: EdgeId, hidden: bool) {
         self.edges[e.0].hidden = hidden;
@@ -834,7 +842,7 @@ fn interior_param(p: DVec3, a: DVec3, b: DVec3) -> Option<f64> {
     (t > 0.0 && t < 1.0 && p.distance(a + d * t) <= TOLERANCE).then_some(t)
 }
 
-fn dominant_axis(n: DVec3) -> usize {
+pub(crate) fn dominant_axis(n: DVec3) -> usize {
     let a = n.abs();
     if a.x >= a.y && a.x >= a.z {
         0
@@ -846,7 +854,7 @@ fn dominant_axis(n: DVec3) -> usize {
 }
 
 /// Drops axis k, keeping the other two in cyclic order so counter-clockwise means about +k.
-fn proj(p: DVec3, k: usize) -> Coord<f64> {
+pub(crate) fn proj(p: DVec3, k: usize) -> Coord<f64> {
     Coord { x: p[(k + 1) % 3], y: p[(k + 2) % 3] }
 }
 
