@@ -360,3 +360,12 @@ fn nav_016_navigation_picks_faces_then_edges() {
     assert!((at(dvec3(2003.0, 400.0, 200.0)).unwrap().z - 200.0).abs() < 1e-9);
     assert_eq!(at(dvec3(3000.0, 400.0, 0.0)), None);
 }
+
+// ERASE-004
+#[test]
+fn erase_004_hidden_edges_are_not_inferred() {
+    let mut m = line(DVec3::ZERO, dvec3(1000.0, 0.0, 0.0));
+    assert_eq!(top(&mut Engine::default(), &m, dvec3(20.0, 15.0, 0.0)).kind, Kind::Endpoint);
+    m.set_hidden(sketchy_core::mesh::EdgeId(0), true);
+    assert_eq!(top(&mut Engine::default(), &m, dvec3(20.0, 15.0, 0.0)).kind, Kind::Free);
+}

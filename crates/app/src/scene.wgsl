@@ -83,6 +83,16 @@ fn face_vs(@location(0) p: vec3<f32>, @location(1) normal: vec3<f32>) -> FaceOut
     return FaceOut(u.view_proj * vec4<f32>(rel, 1.0), normal, rel);
 }
 
+// Selected faces, drawn over the model, show a stipple of blue dots.
+@fragment
+fn selected_face_fs(in: FaceOut) -> @location(0) vec4<f32> {
+    let px = vec2<u32>(in.pos.xy);
+    if px.x % 3u != 0u || px.y % 3u != 0u {
+        discard;
+    }
+    return vec4<f32>(0.0, 0.0, 1.0, 1.0);
+}
+
 @fragment
 fn face_fs(in: FaceOut) -> @location(0) vec4<f32> {
     // Front faces are light, back faces blue-grey, so reversed faces stand out.
@@ -101,12 +111,17 @@ fn face_fs(in: FaceOut) -> @location(0) vec4<f32> {
     return vec4<f32>(linear(colour * shade), 1.0);
 }
 
+struct EdgeOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) color: vec3<f32>,
+}
+
 @vertex
-fn edge_vs(@location(0) p: vec3<f32>, @location(1) unused: vec3<f32>) -> @builtin(position) vec4<f32> {
-    return u.view_proj * vec4<f32>(u.model.xyz + p, 1.0);
+fn edge_vs(@location(0) p: vec3<f32>, @location(1) color: vec3<f32>) -> EdgeOut {
+    return EdgeOut(u.view_proj * vec4<f32>(u.model.xyz + p, 1.0), color);
 }
 
 @fragment
-fn edge_fs() -> @location(0) vec4<f32> {
-    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+fn edge_fs(in: EdgeOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(linear(in.color), 1.0);
 }

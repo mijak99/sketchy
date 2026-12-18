@@ -8,6 +8,14 @@ Each tool is a state machine fed with pointer and key events and the inference r
 
 The active edit context (the group or component being edited, or the top level) bounds what a tool can change: edits apply only to the mesh of the active context.
 
+## Selection
+
+The Select and Lasso tools only change the selection, a set of edges and faces of the active context's mesh; edits empty it, since they renumber entities. A click picks with `inference::pick_entity`: the nearest visible edge within the inference radius, else the nearest face the cursor's ray hits. A box or lasso is a polygon in normalised device coordinates given to `select::within` in `sketchy-core`, which tests each edge and face projected by the camera (edges are clipped at the eye in perspective); the app only turns pointer input and modifiers into these calls.
+
+## Undo
+
+Before a commit the app clones the mesh it changes into `undo::History`, named after the tool or command; Undo swaps the current mesh with the last snapshot and Redo swaps back. The history keeps the last 100 steps. Undo and Redo end the operation in progress, so a typed value can never amend a step that was undone.
+
 ## Inference engine
 
 Input: the cursor ray, the active context, the lock state and the tool's reference point (where the current line or move started).

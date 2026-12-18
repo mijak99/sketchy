@@ -1,6 +1,6 @@
 //! Surface mesh of vertices, edges and planar faces with holes (docs/design/surface-mesh.md).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::iter::once;
 
 use glam::DVec3;
@@ -16,16 +16,20 @@ pub struct EdgeId(pub usize);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FaceId(pub usize);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Vertex {
     pub pos: DVec3,
     pub edges: Vec<EdgeId>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Edge {
     pub ends: [VertexId; 2],
     pub faces: Vec<FaceId>,
+    /// Not drawn, picked or inferred (MESH-014).
+    pub hidden: bool,
+    /// Softened: not drawn, and not picked except to unsoften it.
+    pub soft: bool,
 }
 
 /// One use of an edge by a face loop, running from `from` to the edge's other end.
@@ -36,7 +40,7 @@ pub struct HalfEdge {
 }
 
 /// A planar face: the outer loop runs counter-clockwise about `normal`, the holes clockwise.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Face {
     pub normal: DVec3,
     pub outer: Vec<HalfEdge>,
@@ -44,7 +48,7 @@ pub struct Face {
 }
 
 /// Ids index the slices returned by `vertices`, `edges` and `faces`.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mesh {
     vertices: Vec<Vertex>,
     edges: Vec<Edge>,
@@ -53,6 +57,9 @@ pub struct Mesh {
 
 /// A cycle of directed edges, as vertex pairs, with the region it bounds on its left.
 type Cycle = Vec<(VertexId, VertexId)>;
+
+/// Directed edges, as vertex pairs, each with the normal of a face that lay on its left.
+type Covered = Vec<((VertexId, VertexId), DVec3)>;
 
 impl Mesh {
     pub fn new() -> Self {
@@ -163,12 +170,129 @@ impl Mesh {
         self.merge_duplicate_edges(&mut drawn);
         drawn.dedup();
         self.find_faces(&drawn);
+        self.debug_check();
+        drawn
+    }
+
+    /// Erases `edges` with the faces they bound, and `faces` (MESH-011). Coplanar faces the erased
+    /// edges divided merge (MESH-012), and collinear edges they leave heal (MESH-013).
+    pub fn erase(&mut self, edges: &[EdgeId], faces: &[FaceId]) {
+        let gone_edges: HashSet<EdgeId> = edges.iter().copied().collect();
+        let mut gone_faces: HashSet<FaceId> = faces.iter().copied().collect();
+        let lost: BTreeSet<FaceId> =
+            edges.iter().flat_map(|e| self.edges[e.0].faces.iter().copied()).filter(|f| !gone_faces.contains(f)).collect();
+        // What each lost face covered, by plane: its half-edges as vertex pairs with the face on
+        // their left seen from the plane's dominant axis, and its normal.
+        let mut planes: Vec<((DVec3, DVec3), Covered)> = Vec::new();
+        for &f in &lost {
+            let (n, p) = self.plane_of(f);
+            let normal = self.faces[f.0].normal;
+            let up = normal[dominant_axis(normal)] > 0.0;
+            let pairs = self.loops(f).flatten().map(|&h| {
+                let (a, b) = (h.from, self.to(h));
+                (if up { (a, b) } else { (b, a) }, normal)
+            });
+            let same = |(n2, p2): &(DVec3, DVec3)| n.cross(*n2).length() <= 1e-9 && (p - *p2).dot(n).abs() <= TOLERANCE;
+            match planes.iter_mut().find(|(plane, _)| same(plane)) {
+                Some((_, covered)) => covered.extend(pairs),
+                None => planes.push(((n, p), pairs.collect())),
+            }
+        }
+        let ends: Vec<VertexId> = edges.iter().flat_map(|e| self.edges[e.0].ends).collect();
+        gone_faces.extend(lost);
+        let renumbered = self.retain(|e| !gone_edges.contains(&e), |f| !gone_faces.contains(&f));
+        for ((n, p), covered) in planes {
+            let fill: HashMap<(VertexId, VertexId), DVec3> = covered
+                .into_iter()
+                .filter_map(|((a, b), normal)| Some(((renumbered[a.0]?, renumbered[b.0]?), normal)))
+                .collect();
+            let drawn = fill.keys().filter_map(|&(a, b)| self.find_edge(a, b)).collect();
+            self.faces_in_plane(n, p, &drawn, Some(&fill));
+        }
+        self.heal(ends.into_iter().filter_map(|v| renumbered[v.0]));
+        self.debug_check();
+    }
+
+    /// Hides or shows edge `e` (MESH-014).
+    pub fn set_hidden(&mut self, e: EdgeId, hidden: bool) {
+        self.edges[e.0].hidden = hidden;
+    }
+
+    /// Softens or unsoftens edge `e` (MESH-014).
+    pub fn set_soft(&mut self, e: EdgeId, soft: bool) {
+        self.edges[e.0].soft = soft;
+    }
+
+    fn debug_check(&self) {
         if cfg!(debug_assertions)
             && let Err(e) = self.check()
         {
             panic!("mesh invariant broken: {e}");
         }
-        drawn
+    }
+
+    /// Drops the edges and faces not kept, and the vertices left with no edge, renumbering the
+    /// rest in order. Kept faces must use only kept edges. Returns each old vertex's new id.
+    fn retain(&mut self, keep_edge: impl Fn(EdgeId) -> bool, keep_face: impl Fn(FaceId) -> bool) -> Vec<Option<VertexId>> {
+        fn renumber(keep: impl Iterator<Item = bool>) -> Vec<Option<usize>> {
+            let mut next = 0;
+            keep.map(|k| {
+                next += k as usize;
+                k.then(|| next - 1)
+            })
+            .collect()
+        }
+        let faces = renumber((0..self.faces.len()).map(|f| keep_face(FaceId(f))));
+        let edges = renumber((0..self.edges.len()).map(|e| keep_edge(EdgeId(e))));
+        let verts = renumber(self.vertices.iter().map(|v| v.edges.iter().any(|e| edges[e.0].is_some())));
+        let (mut fi, mut ei, mut vi) = (faces.iter(), edges.iter(), verts.iter());
+        self.faces.retain(|_| fi.next().is_some_and(|f| f.is_some()));
+        self.edges.retain(|_| ei.next().is_some_and(|e| e.is_some()));
+        self.vertices.retain(|_| vi.next().is_some_and(|v| v.is_some()));
+        for v in &mut self.vertices {
+            v.edges = v.edges.iter().filter_map(|e| edges[e.0].map(EdgeId)).collect();
+        }
+        for e in &mut self.edges {
+            e.ends = e.ends.map(|v| VertexId(verts[v.0].expect("an edge's ends are kept")));
+            e.faces = e.faces.iter().filter_map(|f| faces[f.0].map(FaceId)).collect();
+        }
+        for f in &mut self.faces {
+            for h in once(&mut f.outer).chain(&mut f.holes).flatten() {
+                h.edge = EdgeId(edges[h.edge.0].expect("a kept face uses kept edges"));
+                h.from = VertexId(verts[h.from.0].expect("a kept face's vertices are kept"));
+            }
+        }
+        verts.into_iter().map(|v| v.map(VertexId)).collect()
+    }
+
+    /// Joins the two edges at each of `vertices` that has exactly two, collinear and with the
+    /// same hidden and soft states, into one edge (MESH-013).
+    fn heal(&mut self, vertices: impl IntoIterator<Item = VertexId>) {
+        let mut dead = HashSet::new();
+        for v in vertices {
+            let [e1, e2] = self.vertices[v.0].edges[..] else { continue };
+            let other = |e: EdgeId| self.edges[e.0].ends.into_iter().find(|&w| w != v).expect("an edge has two ends");
+            let (a, b) = (other(e1), other(e2));
+            let flags = |e: EdgeId| (self.edges[e.0].hidden, self.edges[e.0].soft);
+            if flags(e1) != flags(e2) || interior_param(self.pos(v), self.pos(a), self.pos(b)).is_none() {
+                continue;
+            }
+            // e1 runs a-b; in each loop the half-edge leaving v goes and e2's becomes e1's.
+            self.edges[e1.0].ends = [a, b];
+            self.vertices[v.0].edges.clear();
+            self.vertices[b.0].edges.iter_mut().filter(|e| **e == e2).for_each(|e| *e = e1);
+            for f in self.edges[e1.0].faces.clone() {
+                let face = &mut self.faces[f.0];
+                for l in once(&mut face.outer).chain(&mut face.holes) {
+                    l.retain(|h| h.from != v);
+                    l.iter_mut().filter(|h| h.edge == e2).for_each(|h| h.edge = e1);
+                }
+            }
+            dead.insert(e2);
+        }
+        if !dead.is_empty() {
+            self.retain(|e| !dead.contains(&e), |_| true);
+        }
     }
 
     /// Checks the invariants every edit keeps; the error names the first one broken.
@@ -257,7 +381,7 @@ impl Mesh {
 
     fn new_edge(&mut self, a: VertexId, b: VertexId) -> EdgeId {
         let e = EdgeId(self.edges.len());
-        self.edges.push(Edge { ends: [a, b], faces: Vec::new() });
+        self.edges.push(Edge { ends: [a, b], faces: Vec::new(), hidden: false, soft: false });
         self.vertices[a.0].edges.push(e);
         self.vertices[b.0].edges.push(e);
         e
@@ -306,7 +430,8 @@ impl Mesh {
         let [a, b] = self.edges[e.0].ends;
         let e2 = EdgeId(self.edges.len());
         let faces = self.edges[e.0].faces.clone();
-        self.edges.push(Edge { ends: [v, b], faces: faces.clone() });
+        let Edge { hidden, soft, .. } = self.edges[e.0];
+        self.edges.push(Edge { ends: [v, b], faces: faces.clone(), hidden, soft });
         self.edges[e.0].ends = [a, v];
         let b_edges = &mut self.vertices[b.0].edges;
         let i = b_edges.iter().position(|&x| x == e).expect("edge listed at its end");
@@ -419,11 +544,21 @@ impl Mesh {
         }
         let drawn: HashSet<EdgeId> = drawn.iter().copied().collect();
         for (n, p) in planes {
-            self.faces_in_plane(n, p, &drawn);
+            self.faces_in_plane(n, p, &drawn, None);
         }
     }
 
-    fn faces_in_plane(&mut self, n: DVec3, p: DVec3, drawn: &HashSet<EdgeId>) {
+    /// Updates the faces of the regions in the plane with a `drawn` edge on their boundary.
+    /// With `fill`, a region without a face becomes one only when every half-edge of its cycles,
+    /// as a vertex pair with the region on its left seen from the plane's dominant axis, is a key
+    /// of `fill`, and faces the way the value for its first half-edge says.
+    fn faces_in_plane(
+        &mut self,
+        n: DVec3,
+        p: DVec3,
+        drawn: &HashSet<EdgeId>,
+        fill: Option<&HashMap<(VertexId, VertexId), DVec3>>,
+    ) {
         let on = |v: VertexId| (self.pos(v) - p).dot(n).abs() <= TOLERANCE;
         let k = dominant_axis(n);
         let pt = |v: VertexId| proj(self.pos(v), k);
@@ -507,9 +642,16 @@ impl Mesh {
             }
             match owner[r] {
                 Some(f) => by_face.entry(f).or_default().push(r),
+                None if let Some(fill) = fill => {
+                    if halves(r).all(|h| fill.contains_key(h)) {
+                        new_faces.push((r, fill[&cycles[r][0]]));
+                    }
+                }
                 None if cycles[r].iter().any(|h| drawn.contains(&edge_of[h])) => {
                     let neighbour = cycles[r].iter().find_map(|&(u, v)| region_of[cycle_of[&(v, u)]].and_then(|g| owner[g]));
-                    new_faces.push((r, neighbour));
+                    // New faces face like a coplanar neighbour, else the negative side of the dominant axis (MESH-009).
+                    let default = if n[k] > 0.0 { -n } else { n };
+                    new_faces.push((r, neighbour.map_or(default, |f| self.faces[f.0].normal)));
                 }
                 None => {}
             }
@@ -532,10 +674,7 @@ impl Mesh {
             updates.push((Some(f), normal, loops_of(regions[0], normal)));
             updates.extend(regions[1..].iter().map(|&r| (None, normal, loops_of(r, normal))));
         }
-        // New faces face like a coplanar neighbour, else the negative side of the dominant axis (MESH-009).
-        let default = if n[k] > 0.0 { -n } else { n };
-        for (r, neighbour) in new_faces {
-            let normal = neighbour.map_or(default, |f| self.faces[f.0].normal);
+        for (r, normal) in new_faces {
             updates.push((None, normal, loops_of(r, normal)));
         }
         for (f, normal, (outer, holes)) in updates {
@@ -595,7 +734,7 @@ fn ccw_order(o: Coord<f64>, a: Coord<f64>, b: Coord<f64>) -> std::cmp::Ordering 
 }
 
 /// Exact winding-number test of a point against a polygon it does not lie on.
-fn inside(p: Coord<f64>, poly: Vec<Coord<f64>>) -> bool {
+pub(crate) fn inside(p: Coord<f64>, poly: Vec<Coord<f64>>) -> bool {
     let mut winding = 0;
     for (i, &a) in poly.iter().enumerate() {
         let b = poly[(i + 1) % poly.len()];

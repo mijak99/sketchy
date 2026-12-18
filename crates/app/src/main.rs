@@ -118,6 +118,7 @@ impl ApplicationHandler for Shell {
                     show_axes: self.app.show_axes,
                     mesh: &self.app.mesh,
                     mesh_version: self.app.mesh_version,
+                    selection: &self.app.selection,
                 };
                 r.renderer.render(&r.device, &r.queue, &view, &self.ctx, output, &frame);
                 r.window.pre_present_notify();
@@ -184,6 +185,7 @@ fn screenshot(path: &str, app: &mut ui::App, frames: Vec<Vec<egui::Event>>) {
         show_axes: app.show_axes,
         mesh: &app.mesh,
         mesh_version: app.mesh_version,
+        selection: &app.selection,
     };
     renderer.render(&device, &queue, &texture.create_view(&Default::default()), &ctx, output, &frame);
 
@@ -257,5 +259,44 @@ mod tests {
         frames.push(vec![]);
         screenshot(OUT, &mut app, frames);
         assert_eq!(app.mesh.faces().len(), 1);
+    }
+
+    /// Two faces, one selected with its edges, a softened and a hidden edge, and a crossing box
+    /// being dragged; saves the window to target/select.png for a look against modeler-ux.md.
+    #[test]
+    #[ignore = "needs a GPU; writes target/select.png"]
+    fn select_screenshot() {
+        use sketchy_core::mesh::{EdgeId, FaceId};
+        use sketchy_core::select::{Entity, with_neighbours};
+        const OUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/select.png");
+        let mut app = ui::App::default();
+        screenshot(OUT, &mut app, vec![]);
+        let p = [(0.0, 0.0), (3000.0, 0.0), (3000.0, 2000.0), (0.0, 2000.0)].map(|(x, y)| dvec3(x, y, 0.0));
+        for i in 0..4 {
+            app.mesh.add_edge(p[i], p[(i + 1) % 4]);
+        }
+        app.mesh.add_edge(dvec3(1500.0, 0.0, 0.0), dvec3(1500.0, 2000.0, 0.0));
+        // A wall on the right half's far side, its shared edge softened, and a hidden edge across the left half.
+        for (a, b) in [((1500.0, 2000.0, 0.0), (1500.0, 2000.0, 1500.0)), ((1500.0, 2000.0, 1500.0), (3000.0, 2000.0, 1500.0)), ((3000.0, 2000.0, 1500.0), (3000.0, 2000.0, 0.0))] {
+            app.mesh.add_edge(dvec3(a.0, a.1, a.2), dvec3(b.0, b.1, b.2));
+        }
+        app.mesh.add_edge(dvec3(0.0, 1000.0, 0.0), dvec3(1500.0, 1000.0, 0.0));
+        let find = |m: &sketchy_core::mesh::Mesh, a: glam::DVec3, b: glam::DVec3| {
+            EdgeId(m.edges().iter().position(|e| e.ends.map(|v| m.pos(v)) == [a, b] || e.ends.map(|v| m.pos(v)) == [b, a]).unwrap())
+        };
+        let soft = find(&app.mesh, dvec3(1500.0, 2000.0, 0.0), dvec3(3000.0, 2000.0, 0.0));
+        let hidden = find(&app.mesh, dvec3(0.0, 1000.0, 0.0), dvec3(1500.0, 1000.0, 0.0));
+        app.mesh.set_soft(soft, true);
+        app.mesh.set_hidden(hidden, true);
+        app.mesh_changed();
+        assert_eq!(app.mesh.faces().len(), 4);
+        let left = (0..4).map(FaceId).find(|&f| app.mesh.faces()[f.0].outer.iter().all(|h| app.mesh.pos(h.from).x <= 1500.0 && app.mesh.pos(h.from).y <= 1000.0)).unwrap();
+        app.selection = with_neighbours(&app.mesh, Entity::Face(left)).into_iter().collect();
+        let (a, b) = (app.to_screen(dvec3(2800.0, 300.0, 0.0)).unwrap(), app.to_screen(dvec3(2000.0, 1200.0, 0.0)).unwrap());
+        let press = egui::Event::PointerButton { pos: a, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE };
+        let frames = vec![vec![Event::PointerMoved(a)], vec![press], vec![Event::PointerMoved(a.lerp(b, 0.5))], vec![Event::PointerMoved(b)]];
+        let selected = app.selection.clone();
+        screenshot(OUT, &mut app, frames);
+        assert_eq!(app.selection, selected, "the box only selects on release");
     }
 }

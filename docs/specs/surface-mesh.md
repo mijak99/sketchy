@@ -57,3 +57,24 @@ A new face SHALL face the same way as a face in its plane across its outer bound
 ### MESH-010: Invariants
 Status: approved
 After every edit the mesh SHALL hold the invariants of the architecture: faces planar within the tolerance, no two vertices within the tolerance, no edge crossing another or passing through a vertex. In debug builds every edit SHALL check them and stop the program when one fails.
+
+### MESH-011: Erasing edges
+Status: approved
+Erasing an edge SHALL remove it and every face it bounds, and SHALL remove vertices left with no edge. Erasing a face SHALL remove only the face.
+
+### MESH-012: Coplanar faces merge
+Status: approved
+Where erasing edges leaves a closed region of a plane that the removed faces covered completely, the region SHALL become one face, facing as the removed face along its outer boundary did.
+
+#### Scenario: Erasing the edge between two coplanar faces
+- GIVEN a rectangle split into two faces by an edge across it
+- WHEN that edge is erased
+- THEN the mesh has one face covering the whole rectangle and four edges
+
+### MESH-013: Collinear edges heal
+Status: approved
+Where erasing edges leaves a vertex joining exactly two collinear edges with the same hidden and soft state, those edges SHALL become one edge.
+
+### MESH-014: Hidden and soft edges
+Status: approved
+An edge SHALL carry hidden and soft states that leave its geometry and faces unchanged. The parts of a split edge SHALL keep its states.

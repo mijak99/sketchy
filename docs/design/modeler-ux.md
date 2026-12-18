@@ -25,7 +25,7 @@ The whole of sketchy's user interface. A SketchUp user finds the same tools, sho
 - **Menu bar**: File, Edit, View, Camera, Draw, Tools, Window, Help, holding the same commands under the same menus as SketchUp.
 - **Toolbar**: a two-column tool set on the left, in SketchUp's Large Tool Set order: Select/Lasso, Paint Bucket/Eraser, Make Component, Line, Rectangle/Rotated Rectangle, Circle/Polygon, Arc/2 Point Arc, Move/Push/Pull, Rotate/Follow Me, Scale/Offset, Tape Measure/Dimensions, Protractor/Text, Axes, then Orbit/Pan, Zoom/Zoom Window, Zoom Extents/Previous and Section Plane. Tools sketchy lacks leave no gap. Each button shows a short code (S, La, B, E…) and its tooltip gives the tool's name and shortcut.
 - **Scene tabs**: above the viewport, one per scene; clicking a tab animates the camera to it.
-- **Viewport**: red, green and blue axes for X, Y and Z, a horizon and a ground plane. Front faces have a light default colour and back faces blue-grey, so reversed faces stand out.
+- **Viewport**: red, green and blue axes for X, Y and Z, a horizon and a ground plane. Front faces have a light default colour and back faces blue-grey, so reversed faces stand out. Selected edges are blue and selected faces carry a blue stipple. Hidden and softened edges are not drawn.
 - **Tray**: collapsible panels on the right: Entity Info, Materials, Components, Tags, Scenes, Outliner.
 - **Units**: a new document is in millimetres.
 - **Status bar**: on the left, the active tool's hint and modifier keys; on the right, the Measurements box with its label (Length, Distance, Angle, Dimensions…) and value.
@@ -79,8 +79,8 @@ Navigation works in the middle of any tool operation without cancelling it.
 
 | Tool | Key | Modifiers | Typed values |
 |---|---|---|---|
-| Select | Space | Ctrl adds, Shift toggles, Ctrl+Shift removes. Dragging left to right selects what is fully inside, right to left what the box crosses. Double-click selects a face with its edges, or enters a group. Triple-click selects everything connected. | |
-| Lasso | Shift+Space | Shift toggles, Alt adds, Shift+Alt removes | |
+| Select | Space | Ctrl adds, Shift toggles, Ctrl+Shift removes. Dragging left to right selects what is fully inside (a solid box), right to left what the box crosses (a dashed box). Double-click selects a face with its edges, an edge with its faces, or enters a group. Triple-click selects everything connected. A click on empty space selects nothing. | |
+| Lasso | Shift+Space | Shift toggles, Alt adds, Shift+Alt removes. A loop drawn clockwise selects what is fully inside, counter-clockwise what it touches; a click selects as Select does | |
 | Line | L | Shift or Alt locks the current inference (the Windows card prints Alt, the Mac card and every other tool Shift; both work); arrows lock direction | Length |
 | 2 Point Arc | A | Arrows lock direction | Bulge; `500r` radius; `12s` segments |
 | Arc (centre) | | Arrows lock direction | Radius, then angle; `12s` segments |
@@ -100,7 +100,7 @@ Navigation works in the middle of any tool operation without cancelling it.
 | Text | | | |
 | Axes | | | |
 | Section Plane | | | |
-| Eraser | E | Shift hides, Ctrl softens and smooths, Alt unsoftens | |
+| Eraser | E | Shift hides, Ctrl softens and smooths, Alt unsoftens. Click an edge, or drag over edges to mark them and release to apply; faces are ignored | |
 | Paint Bucket | B | Ctrl paints matching adjacent faces; Shift paints every face in the model that has the same material; Ctrl+Shift does so within the same object; Alt samples | |
 
 Every drawing tool closes a coplanar loop into a face. Drawing an edge across a face splits it. Pushing a face down onto a parallel face behind it cuts a hole through.

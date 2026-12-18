@@ -4,7 +4,8 @@ use glam::{DVec2, DVec3};
 
 use crate::bvh::{Bvh, line_hits_box};
 use crate::camera::Camera;
-use crate::mesh::{EdgeId, FaceId, Mesh, TOLERANCE};
+use crate::mesh::{Edge, EdgeId, FaceId, Mesh, TOLERANCE};
+use crate::select::Entity;
 
 /// How near the cursor, in pixels, an inference must be.
 pub const RADIUS_PX: f64 = 10.0;
@@ -243,7 +244,11 @@ impl<'a> Scene<'a> {
                 let r = self.probe.radius((((lo + hi) / 2.0) - o).dot(d) + (hi - lo).length() / 2.0);
                 line_hits_box(o, d, lo - DVec3::splat(r), hi + DVec3::splat(r), t0, f64::INFINITY)
             },
-            |e| out.push(EdgeId(e)),
+            |e| {
+                if !self.mesh.edges()[e].hidden {
+                    out.push(EdgeId(e));
+                }
+            },
         );
         out
     }
@@ -299,7 +304,7 @@ fn meet_lines(l: &Line, m: &Line) -> Option<DVec3> {
 }
 
 /// The ray parameter where o + t·d meets face `f`.
-fn ray_face(mesh: &Mesh, f: FaceId, o: DVec3, d: DVec3) -> Option<f64> {
+pub(crate) fn ray_face(mesh: &Mesh, f: FaceId, o: DVec3, d: DVec3) -> Option<f64> {
     let face = &mesh.faces()[f.0];
     let den = d.dot(face.normal);
     if den.abs() <= 1e-12 * d.length() {
@@ -318,6 +323,14 @@ fn nearest<T>(v: Vec<(f64, T)>) -> Option<T> {
 pub fn pick(mesh: &Mesh, index: &MeshIndex, probe: &Probe) -> Option<DVec3> {
     let s = Scene::new(mesh, index, probe);
     s.face_hit().map(|h| h.1).or_else(|| s.edge_point(&s.near_edges()).map(|c| c.1))
+}
+
+/// The entity under the cursor (SEL-002): the nearest visible edge within the radius for which
+/// `edge_ok` holds, else the nearest face the ray hits. Hidden edges are never picked.
+pub fn pick_entity(mesh: &Mesh, index: &MeshIndex, probe: &Probe, edge_ok: impl Fn(&Edge) -> bool) -> Option<Entity> {
+    let s = Scene::new(mesh, index, probe);
+    let near: Vec<EdgeId> = s.near_edges().into_iter().filter(|e| edge_ok(&mesh.edges()[e.0])).collect();
+    s.edge_point(&near).map(|c| Entity::Edge(c.2)).or_else(|| s.face_hit().map(|h| Entity::Face(h.0)))
 }
 
 impl Engine {

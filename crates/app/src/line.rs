@@ -3,6 +3,13 @@
 use glam::DVec3;
 use sketchy_core::mesh::{Mesh, TOLERANCE};
 
+/// What a typed value committed: a new segment, or a change to the last one (UNDO-001).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Commit {
+    New,
+    Amend,
+}
+
 /// The last segment drawn, so a typed length can redraw it.
 struct Drawn {
     /// The mesh before it was drawn, restored to redraw it (interaction.md, Measurements box).
@@ -45,25 +52,29 @@ impl LineTool {
 
     /// A typed length: draws a segment that long from the start point towards `toward` or, with
     /// no direction to go in (no line in progress, or the cursor on the start point), redraws the
-    /// last segment that long. Returns whether the mesh changed.
-    pub fn typed(&mut self, mesh: &mut Mesh, length: f64, toward: DVec3) -> bool {
+    /// last segment that long. Returns what it committed, if the mesh changed.
+    pub fn typed(&mut self, mesh: &mut Mesh, length: f64, toward: DVec3) -> Option<Commit> {
         if length.abs() <= TOLERANCE {
-            return false;
+            return None;
         }
         if let Some(s) = self.start
             && let Some(dir) = (toward - s).try_normalize()
         {
-            return self.draw(mesh, s, s + dir * length);
+            return self.draw(mesh, s, s + dir * length).then_some(Commit::New);
         }
-        let Some(last) = self.last.take() else { return false };
+        let last = self.last.take()?;
         let continuing = self.start.is_some();
-        *mesh = last.before;
+        let after = std::mem::replace(mesh, last.before.clone());
         let dir = (last.end - last.start).normalize();
-        let drawn = self.draw(mesh, last.start, last.start + dir * length);
+        if !self.draw(mesh, last.start, last.start + dir * length) {
+            *mesh = after;
+            self.last = Some(last);
+            return None;
+        }
         if !continuing {
             self.start = None;
         }
-        drawn
+        Some(Commit::Amend)
     }
 
     /// Esc: ends the line, keeping what is drawn.
@@ -98,10 +109,10 @@ mod tests {
     fn line_004_typed_length_draws_towards_the_cursor() {
         let (mut m, mut t) = (Mesh::new(), LineTool::default());
         t.click(&mut m, DVec3::ZERO);
-        assert!(t.typed(&mut m, 1500.0, dvec3(3.0, 4.0, 0.0)));
+        assert_eq!(t.typed(&mut m, 1500.0, dvec3(3.0, 4.0, 0.0)), Some(Commit::New));
         assert_eq!(m.edges().len(), 1);
         assert!(t.start.unwrap().distance(dvec3(900.0, 1200.0, 0.0)) < 1e-9);
-        assert!(t.typed(&mut m, -200.0, dvec3(2000.0, 1200.0, 0.0)), "negative goes the other way");
+        assert!(t.typed(&mut m, -200.0, dvec3(2000.0, 1200.0, 0.0)).is_some(), "negative goes the other way");
         assert!(t.start.unwrap().distance(dvec3(700.0, 1200.0, 0.0)) < 1e-9);
     }
 
@@ -118,21 +129,21 @@ mod tests {
         assert_eq!(t.start, None);
     }
 
-    // LINE-006
+    // LINE-006, UNDO-001
     #[test]
     fn line_006_typing_after_a_segment_changes_its_length() {
         let (mut m, mut t) = (Mesh::new(), LineTool::default());
         t.click(&mut m, DVec3::ZERO);
         t.click(&mut m, dvec3(1000.0, 0.0, 0.0));
         // The cursor is still on the new start point: the value applies to the segment drawn.
-        assert!(t.typed(&mut m, 2500.0, dvec3(1000.0, 0.0, 0.0)));
+        assert_eq!(t.typed(&mut m, 2500.0, dvec3(1000.0, 0.0, 0.0)), Some(Commit::Amend), "UNDO-001");
         assert_eq!(edge_lengths(&m), [2500.0]);
         assert_eq!(t.start, Some(dvec3(2500.0, 0.0, 0.0)), "the line goes on from the new end");
         t.escape();
-        assert!(t.typed(&mut m, 400.0, dvec3(9.0, 9.0, 9.0)));
+        assert_eq!(t.typed(&mut m, 400.0, dvec3(9.0, 9.0, 9.0)), Some(Commit::Amend));
         assert_eq!(edge_lengths(&m), [400.0]);
         assert_eq!(t.start, None);
-        assert!(!t.typed(&mut m, 0.0, DVec3::ZERO));
+        assert_eq!(t.typed(&mut m, 0.0, DVec3::ZERO), None);
     }
 
     // LINE-007

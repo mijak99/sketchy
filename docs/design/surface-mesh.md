@@ -5,7 +5,7 @@ The geometry of one group or component definition ([ADR 0002](../adr/0002-planar
 ## Structure
 
 - **Vertex**: an f64 position and the edges that meet there.
-- **Edge**: two vertices and the faces that use it. An edge can bound any number of faces, or none.
+- **Edge**: two vertices, the faces that use it, and hidden and soft states. An edge can bound any number of faces, or none. The states only change how it is drawn and picked; its parts keep them when it is split.
 - **Face**: a unit normal, an outer loop running counter-clockwise about the normal, and hole loops running clockwise. A loop is a cycle of half-edges; a half-edge is one use of an edge by one face, with the vertex it runs from.
 
 Entities live in vectors and are named by their index. Half-edges belong to faces rather than pairing up as twins, so non-manifold edges (three faces on one edge) and open surfaces need no special case. A loop may pass through a vertex twice, where a hole touches the boundary.
@@ -24,6 +24,15 @@ Entities live in vectors and are named by their index. Half-edges belong to face
 The plane's edges are projected onto the coordinate plane most nearly parallel to it, which keeps the coordinates exact. Around each vertex the edges are sorted by angle, and walking each half-edge and turning to the next edge clockwise at each vertex traces the boundary cycles of the plane's regions. Edges with the same cycle on both sides (spurs and bridges) bound no area and are dropped. Counter-clockwise cycles bound regions; each clockwise cycle is a hole of the smallest region containing it.
 
 Only regions with one of the added edges on a cycle change. Such a region keeps the face that lay on that side of its edges before; when two regions share one old face, it was split, and the one with the larger area net of holes keeps it while the other becomes a copy. A region with no old face becomes a new face when an added edge is on its outer cycle; it faces like the face of a region across its outer cycle, such as the face it is a hole in, or else the negative side of the plane's dominant axis.
+
+## Erasing
+
+`Mesh::erase(edges, faces)` is the other edit; the Eraser and Delete call it once per commit.
+
+1. The faces bounded by the erased edges are lost with them. Before anything is removed, each lost face's half-edges are recorded as vertex pairs with the face on their left, seen from its plane's dominant axis, grouped by plane.
+2. The erased edges and faces, the lost faces and vertices left with no edge are removed, and the remaining entities renumbered in order.
+3. Face finding runs in each recorded plane, filling only regions every one of whose half-edges a lost face covered: two coplanar faces the erased edge divided become one, while a region one of whose sides was empty before stays empty. The new face faces as the lost face along its outer boundary did.
+4. At each end of an erased edge left joining exactly two collinear edges with the same states, the two edges become one.
 
 ## Drawing and picking
 

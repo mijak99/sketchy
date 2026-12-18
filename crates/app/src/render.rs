@@ -3,7 +3,8 @@
 use egui_wgpu::wgpu;
 use glam::DVec3;
 use sketchy_core::camera::Camera;
-use sketchy_core::mesh::{FaceId, Mesh};
+use sketchy_core::mesh::{EdgeId, FaceId, Mesh};
+use sketchy_core::select::{Entity, Selection};
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Half length of each axis line, in mm.
@@ -19,6 +20,8 @@ pub struct Renderer {
     faces: wgpu::RenderPipeline,
     edges: wgpu::RenderPipeline,
     model: Option<Model>,
+    selected: Option<Selected>,
+    selected_faces: wgpu::RenderPipeline,
     depth: Option<(wgpu::TextureView, [u32; 2])>,
 }
 
@@ -26,6 +29,14 @@ pub struct Renderer {
 struct Model {
     version: u64,
     origin: DVec3,
+    faces: Option<(wgpu::Buffer, u32)>,
+    edges: Option<(wgpu::Buffer, u32)>,
+}
+
+/// The selected faces and edges, drawn over the model; rebuilt when the selection changes.
+struct Selected {
+    version: u64,
+    selection: Selection,
     faces: Option<(wgpu::Buffer, u32)>,
     edges: Option<(wgpu::Buffer, u32)>,
 }
@@ -40,15 +51,26 @@ pub struct Frame<'a> {
     pub mesh: &'a Mesh,
     /// Changes whenever `mesh` does.
     pub mesh_version: u64,
+    pub selection: &'a Selection,
 }
 
-/// The mesh as vertex data relative to its bounding box's centre: triangles of position and
-/// face normal, and edge lines of position and zero.
-fn mesh_vertices(mesh: &Mesh) -> (DVec3, Vec<f32>, Vec<f32>) {
-    let origin = mesh.bounds().map_or(DVec3::ZERO, |(lo, hi)| (lo + hi) / 2.0);
+/// Floats per vertex: position, then a face's normal or an edge's colour.
+const FLOATS: usize = 6;
+/// Selected edges (SEL-008), in sRGB.
+const SELECTED: [f32; 3] = [0.0, 0.0, 1.0];
+
+/// The mesh's centre, the origin its vertex data is relative to.
+fn mesh_origin(mesh: &Mesh) -> DVec3 {
+    mesh.bounds().map_or(DVec3::ZERO, |(lo, hi)| (lo + hi) / 2.0)
+}
+
+/// Vertex data of the faces and edges `keep` accepts, relative to `origin`: triangles of position
+/// and face normal, and lines of position and `colour`. Hidden and softened edges are not drawn
+/// (ERASE-004).
+fn vertices(mesh: &Mesh, origin: DVec3, colour: [f32; 3], keep: impl Fn(Entity) -> bool) -> (Vec<f32>, Vec<f32>) {
     let rel = |v| (mesh.pos(v) - origin).as_vec3().to_array();
     let mut faces = Vec::new();
-    for (i, f) in mesh.faces().iter().enumerate() {
+    for (i, f) in mesh.faces().iter().enumerate().filter(|(i, _)| keep(Entity::Face(FaceId(*i)))) {
         for tri in mesh.triangles(FaceId(i)) {
             for v in tri {
                 faces.extend(rel(v));
@@ -57,16 +79,16 @@ fn mesh_vertices(mesh: &Mesh) -> (DVec3, Vec<f32>, Vec<f32>) {
         }
     }
     let mut edges = Vec::new();
-    for e in mesh.edges() {
+    for (_, e) in mesh.edges().iter().enumerate().filter(|(i, e)| !e.hidden && !e.soft && keep(Entity::Edge(EdgeId(*i)))) {
         for v in e.ends {
             edges.extend(rel(v));
-            edges.extend([0.0; 3]);
+            edges.extend(colour);
         }
     }
-    (origin, faces, edges)
+    (faces, edges)
 }
 
-fn vertex_buffer(device: &wgpu::Device, label: &str, data: &[f32]) -> Option<(wgpu::Buffer, u32)> {
+fn vertex_buffer(device: &wgpu::Device, label: &str, data: &[f32], floats: usize) -> Option<(wgpu::Buffer, u32)> {
     if data.is_empty() {
         return None;
     }
@@ -79,7 +101,7 @@ fn vertex_buffer(device: &wgpu::Device, label: &str, data: &[f32]) -> Option<(wg
     });
     buffer.slice(..).get_mapped_range_mut().expect("mapped at creation").copy_from_slice(&bytes);
     buffer.unmap();
-    Some((buffer, (data.len() / 6) as u32))
+    Some((buffer, (data.len() / floats) as u32))
 }
 
 fn axis_vertices() -> Vec<f32> {
@@ -140,7 +162,7 @@ impl Renderer {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |entry: &str, topology, buffers: &[Option<wgpu::VertexBufferLayout>]| {
+        let pipeline = |entry: &str, fs: &str, topology, buffers: &[Option<wgpu::VertexBufferLayout>]| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&pipeline_layout),
@@ -169,7 +191,7 @@ impl Renderer {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: Some(&format!("{entry}_fs")),
+                    entry_point: Some(&format!("{fs}_fs")),
                     compilation_options: Default::default(),
                     targets: &[Some(format.into())],
                 }),
@@ -177,16 +199,18 @@ impl Renderer {
                 cache: None,
             })
         };
-        let background = pipeline("bg", wgpu::PrimitiveTopology::TriangleList, &[]);
+        let background = pipeline("bg", "bg", wgpu::PrimitiveTopology::TriangleList, &[]);
         let layout = [Some(wgpu::VertexBufferLayout {
             array_stride: 24,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
         })];
-        let axes = pipeline("axis", wgpu::PrimitiveTopology::LineList, &layout);
-        let faces = pipeline("face", wgpu::PrimitiveTopology::TriangleList, &layout);
-        let edges = pipeline("edge", wgpu::PrimitiveTopology::LineList, &layout);
-        let (axis_vertices, _) = vertex_buffer(device, "axes", &axis_vertices()).expect("axes have vertices");
+        let axes = pipeline("axis", "axis", wgpu::PrimitiveTopology::LineList, &layout);
+        let faces = pipeline("face", "face", wgpu::PrimitiveTopology::TriangleList, &layout);
+        // The same triangles at the same depth, stippled.
+        let selected_faces = pipeline("face", "selected_face", wgpu::PrimitiveTopology::TriangleList, &layout);
+        let edges = pipeline("edge", "edge", wgpu::PrimitiveTopology::LineList, &layout);
+        let (axis_vertices, _) = vertex_buffer(device, "axes", &axis_vertices(), FLOATS).expect("axes have vertices");
         let egui = egui_wgpu::Renderer::new(
             device,
             format,
@@ -205,6 +229,8 @@ impl Renderer {
             faces,
             edges,
             model: None,
+            selected: None,
+            selected_faces,
             depth: None,
         }
     }
@@ -261,16 +287,28 @@ impl Renderer {
         let ppp = frame.pixels_per_point;
         let vp = frame.viewport;
         let aspect = (vp.width() / vp.height()) as f64;
-        if self.model.as_ref().map(|m| m.version) != Some(frame.mesh_version) {
-            let (origin, faces, edges) = mesh_vertices(frame.mesh);
+        if self.model.as_ref().is_none_or(|m| m.version != frame.mesh_version) {
+            let origin = mesh_origin(frame.mesh);
+            let (faces, edges) = vertices(frame.mesh, origin, [0.0; 3], |_| true);
             self.model = Some(Model {
                 version: frame.mesh_version,
                 origin,
-                faces: vertex_buffer(device, "faces", &faces),
-                edges: vertex_buffer(device, "edges", &edges),
+                faces: vertex_buffer(device, "faces", &faces, FLOATS),
+                edges: vertex_buffer(device, "edges", &edges, FLOATS),
             });
         }
         let model = self.model.as_ref().expect("built above");
+        if self.selected.as_ref().is_none_or(|s| s.version != frame.mesh_version || s.selection != *frame.selection) {
+            let selection = frame.selection.clone();
+            let (faces, edges) = vertices(frame.mesh, model.origin, SELECTED, |e| selection.contains(&e));
+            self.selected = Some(Selected {
+                version: frame.mesh_version,
+                selection,
+                faces: vertex_buffer(device, "selected faces", &faces, FLOATS),
+                edges: vertex_buffer(device, "selected edges", &edges, FLOATS),
+            });
+        }
+        let selected = self.selected.as_ref().expect("built above");
         self.write_uniforms(queue, frame.camera, aspect, model.origin);
 
         for (id, deltas) in output.textures_delta.set.drain() {
@@ -317,7 +355,13 @@ impl Renderer {
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_pipeline(&self.background);
             pass.draw(0..3, 0..1);
-            for (pipeline, buffer) in [(&self.faces, &model.faces), (&self.edges, &model.edges)] {
+            let layers = [
+                (&self.faces, &model.faces),
+                (&self.selected_faces, &selected.faces),
+                (&self.edges, &model.edges),
+                (&self.edges, &selected.edges),
+            ];
+            for (pipeline, buffer) in layers {
                 if let Some((buffer, count)) = buffer {
                     pass.set_pipeline(pipeline);
                     pass.set_vertex_buffer(0, buffer.slice(..));
@@ -373,20 +417,41 @@ mod tests {
         };
         square(&mut m, 0.0, 1000.0);
         square(&mut m, 400.0, 600.0);
-        let (origin, faces, edges) = mesh_vertices(&m);
+        let origin = mesh_origin(&m);
+        let (faces, edges) = vertices(&m, origin, [0.0; 3], |_| true);
         assert_eq!(origin, DVec3::new(500.0, 500.0, 500.0));
         // The face with a hole is 8 triangles, the face in the hole 2.
-        assert_eq!(faces.len() / 6, 3 * 10);
-        assert_eq!(edges.len() / 6, 2 * 8);
+        assert_eq!(faces.len() / FLOATS, 3 * 10);
+        assert_eq!(edges.len() / FLOATS, 2 * 8);
         let area: f32 = faces
-            .chunks(18)
+            .chunks(3 * FLOATS)
             .map(|t| {
-                let p = |i: usize| glam::Vec3::from_slice(&t[i * 6..i * 6 + 3]);
+                let p = |i: usize| glam::Vec3::from_slice(&t[i * FLOATS..i * FLOATS + 3]);
                 let n = glam::Vec3::from_slice(&t[3..6]);
                 (p(1) - p(0)).cross(p(2) - p(0)).dot(n) / 2.0
             })
             .sum();
         assert!((area - 1e6).abs() < 1.0, "triangles cover both faces, facing their normals: {area}");
+    }
+
+    // ERASE-004, SEL-008
+    #[test]
+    fn erase_004_hidden_and_soft_edges_are_not_drawn_and_selection_is_blue() {
+        let mut m = Mesh::new();
+        let p = [(0.0, 0.0), (1000.0, 0.0), (1000.0, 800.0), (0.0, 800.0)].map(|(x, y)| DVec3::new(x, y, 0.0));
+        for i in 0..4 {
+            m.add_edge(p[i], p[(i + 1) % 4]);
+        }
+        m.set_hidden(EdgeId(0), true);
+        m.set_soft(EdgeId(1), true);
+        let (faces, edges) = vertices(&m, DVec3::ZERO, [0.0; 3], |_| true);
+        assert_eq!(faces.len() / FLOATS, 6, "the face is still drawn");
+        assert_eq!(edges.len() / FLOATS, 4, "two of four edges are drawn");
+        let sel = Selection::from([Entity::Edge(EdgeId(1)), Entity::Edge(EdgeId(2)), Entity::Face(FaceId(0))]);
+        let (faces, edges) = vertices(&m, DVec3::ZERO, SELECTED, |e| sel.contains(&e));
+        assert_eq!(faces.len() / FLOATS, 6, "the selected face is drawn over the model");
+        let colours: Vec<&[f32]> = edges.chunks(FLOATS).map(|v| &v[3..6]).collect();
+        assert_eq!(colours, [&SELECTED[..], &SELECTED[..]], "the selected edge that is drawn, in blue");
     }
 
     // NAV-001: each axis runs from the origin both ways in its colour; the shader dots the negative half.

@@ -24,7 +24,7 @@ flowchart LR
 - **Model**: the document, its component definitions and their instances, tags, scenes, section planes, materials, guides, dimensions, text and reference scans. Each definition owns one surface mesh ([ADR 0002](../adr/0002-planar-surface-mesh-per-group.md)). A reference scan is a locked, textured triangle mesh with its own triangle index for surface snapping; its triangles are never edited or merged, its placement and scale are ordinary undoable changes, and its textures load after its geometry.
 - **Geometry ops**: face finding, edge splitting and merging, push/pull, intersection and offset. Each op works on one mesh and either completes or leaves it untouched. The mesh and its face finding are in [surface-mesh.md](surface-mesh.md).
 - **Renderer**: wgpu. Each definition's triangles ([ADR 0004](../adr/0004-earcut-face-triangulation.md)) and edges live in GPU buffers that are rebuilt when an edit to its mesh commits; components draw instanced. Picking reads an object-ID buffer. Section planes clip in the shader.
-- **Undo**: before a tool commits, the meshes it will touch are snapshotted; one tool commit is one undo step.
+- **Undo**: before a tool commits, the meshes it will touch are snapshotted; one tool commit is one undo step, and the last 100 steps are kept.
 - **File I/O**: the native document format, glTF import and export, DXF import and export.
 
 ## Code layout
