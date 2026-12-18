@@ -1,10 +1,10 @@
 ---
 id: TASK-11
 title: Tags, scenes and section planes
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-17T22:35:00Z'
-updated_date: '2026-12-17T22:35:00Z'
+updated_date: '2026-12-18T04:18:00Z'
 labels:
   - feat
 dependencies:
