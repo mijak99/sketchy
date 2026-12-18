@@ -8,14 +8,14 @@ The whole of sketchy's user interface. A SketchUp user finds the same tools, sho
 +--------------------------------------------------------------------------------+
 | File  Edit  View  Camera  Draw  Tools  Window  Help                            |
 +----+---------------------------------------------------------+-----------------+
-|S La|  [Scene 1] [Scene 2] [Plan]                             | > Entity Info   |
-|B E |                                                         | > Materials     |
-|G   |                         |  (blue axis)                  | > Components    |
-|L   |                         |                               | > Tags          |
-|R RR|                         +------- (red axis)             | > Scenes        |
-|C Po|                        /                                | > Outliner      |
-|A 2A|                       / (green axis)                    |                 |
-|M P |                                                         |                 |
+|▣ ▣ |  [Scene 1] [Scene 2] [Plan]                             | > Entity Info   |
+|▣ ▣ |                                                         | > Materials     |
+|▣   |                         |  (blue axis)                  | > Components    |
+|▣   |                         |                               | > Tags          |
+|▣ ▣ |                         +------- (red axis)             | > Scenes        |
+|▣ ▣ |                        /                                | > Outliner      |
+|▣ ▣ |                       / (green axis)                    |                 |
+|▣ ▣ |                                                         |                 |
 |... |                      viewport                          |                 |
 +----+---------------------------------------------------------+-----------------+
 | Select a face to push or pull. Ctrl = copy face.       | Distance | 2400 mm     |
@@ -23,7 +23,7 @@ The whole of sketchy's user interface. A SketchUp user finds the same tools, sho
 ```
 
 - **Menu bar**: File, Edit, View, Camera, Draw, Tools, Window, Help, holding the same commands under the same menus as SketchUp.
-- **Toolbar**: a two-column tool set on the left, in SketchUp's Large Tool Set order: Select/Lasso, Paint Bucket/Eraser, Make Component, Line, Rectangle/Rotated Rectangle, Circle/Polygon, Arc/2 Point Arc, Move/Push/Pull, Rotate/Follow Me, Scale/Offset, Tape Measure/Dimensions, Protractor/Text, Axes, then Orbit/Pan, Zoom/Zoom Window, Zoom Extents/Previous and Section Plane. Tools sketchy lacks leave no gap. Each button shows a short code (S, La, B, E…) and its tooltip gives the tool's name and shortcut.
+- **Toolbar**: a two-column tool set on the left, in SketchUp's Large Tool Set order: Select/Lasso, Paint Bucket/Eraser, Make Component, Line, Rectangle/Rotated Rectangle, Circle/Polygon, Arc/2 Point Arc, Move/Push/Pull, Rotate/Follow Me, Scale/Offset, Tape Measure/Dimensions, Protractor/Text, Axes, then Orbit/Pan, Zoom/Zoom Window, Zoom Extents/Previous and Section Plane. Tools sketchy lacks leave no gap. Each button shows its icon ([icons.md](icons.md)), and its tooltip gives the tool's name and shortcut.
 - **Scene tabs**: above the viewport, one per scene; clicking a tab animates the camera to it.
 - **Viewport**: red, green and blue axes for X, Y and Z, a horizon and a ground plane. Front faces have a light default colour and back faces blue-grey, so reversed faces stand out. Selected edges are blue and selected faces carry a blue stipple. Hidden and softened edges are not drawn.
 - **Tray**: collapsible panels on the right: Entity Info, Materials, Components, Tags, Scenes, Outliner.

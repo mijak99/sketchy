@@ -51,32 +51,32 @@ pub enum Action {
     MakeComponent,
 }
 
-/// A toolbar button: code shown, tool name, shortcut, and what it does
+/// A toolbar button: icon name (icons.md), tool name, shortcut, and what it does
 /// (`None` while the tool is not built yet).
 type Button = (&'static str, &'static str, &'static str, Option<Action>);
 
 /// The tool set, one row per pair, in SketchUp's Large Tool Set order.
 pub const TOOLBAR: &[&[Button]] = &[
-    &[("S", "Select", "Space", Some(Action::Tool(Tool::Select))), ("La", "Lasso", "Shift+Space", Some(Action::Tool(Tool::Lasso)))],
-    &[("B", "Paint Bucket", "B", None), ("E", "Eraser", "E", Some(Action::Tool(Tool::Eraser)))],
-    &[("G", "Make Component", "G", Some(Action::MakeComponent))],
-    &[("L", "Line", "L", Some(Action::Tool(Tool::Line)))],
+    &[("select", "Select", "Space", Some(Action::Tool(Tool::Select))), ("lasso", "Lasso", "Shift+Space", Some(Action::Tool(Tool::Lasso)))],
+    &[("paint-bucket", "Paint Bucket", "B", None), ("eraser", "Eraser", "E", Some(Action::Tool(Tool::Eraser)))],
+    &[("make-component", "Make Component", "G", Some(Action::MakeComponent))],
+    &[("line", "Line", "L", Some(Action::Tool(Tool::Line)))],
     &[
-        ("R", "Rectangle", "R", Some(Action::Tool(Tool::Shape(Shape::Rectangle)))),
-        ("RR", "Rotated Rectangle", "", Some(Action::Tool(Tool::Shape(Shape::RotatedRectangle)))),
+        ("rectangle", "Rectangle", "R", Some(Action::Tool(Tool::Shape(Shape::Rectangle)))),
+        ("rotated-rectangle", "Rotated Rectangle", "", Some(Action::Tool(Tool::Shape(Shape::RotatedRectangle)))),
     ],
-    &[("C", "Circle", "C", Some(Action::Tool(Tool::Shape(Shape::Circle)))), ("Po", "Polygon", "", Some(Action::Tool(Tool::Shape(Shape::Polygon))))],
-    &[("A", "Arc", "", Some(Action::Tool(Tool::Shape(Shape::Arc)))), ("2A", "2 Point Arc", "A", Some(Action::Tool(Tool::Shape(Shape::TwoPointArc))))],
-    &[("M", "Move", "M", Some(Action::Tool(Tool::Move))), ("P", "Push/Pull", "P", Some(Action::Tool(Tool::PushPull)))],
-    &[("Q", "Rotate", "Q", Some(Action::Tool(Tool::Rotate))), ("FM", "Follow Me", "", None)],
-    &[("Sc", "Scale", "S", Some(Action::Tool(Tool::Scale))), ("F", "Offset", "F", None)],
-    &[("T", "Tape Measure", "T", None), ("D", "Dimensions", "", None)],
-    &[("Pr", "Protractor", "", None), ("Tx", "Text", "", None)],
-    &[("Ax", "Axes", "", None)],
-    &[("O", "Orbit", "O", Some(Action::Tool(Tool::Orbit))), ("H", "Pan", "H", Some(Action::Tool(Tool::Pan)))],
-    &[("Z", "Zoom", "Z", Some(Action::Tool(Tool::Zoom))), ("ZW", "Zoom Window", "", Some(Action::Tool(Tool::ZoomWindow)))],
-    &[("ZE", "Zoom Extents", "Shift+Z", Some(Action::ZoomExtents)), ("Pv", "Previous", "", Some(Action::Previous))],
-    &[("SP", "Section Plane", "", Some(Action::Tool(Tool::SectionPlane)))],
+    &[("circle", "Circle", "C", Some(Action::Tool(Tool::Shape(Shape::Circle)))), ("polygon", "Polygon", "", Some(Action::Tool(Tool::Shape(Shape::Polygon))))],
+    &[("arc", "Arc", "", Some(Action::Tool(Tool::Shape(Shape::Arc)))), ("two-point-arc", "2 Point Arc", "A", Some(Action::Tool(Tool::Shape(Shape::TwoPointArc))))],
+    &[("move", "Move", "M", Some(Action::Tool(Tool::Move))), ("push-pull", "Push/Pull", "P", Some(Action::Tool(Tool::PushPull)))],
+    &[("rotate", "Rotate", "Q", Some(Action::Tool(Tool::Rotate))), ("follow-me", "Follow Me", "", None)],
+    &[("scale", "Scale", "S", Some(Action::Tool(Tool::Scale))), ("offset", "Offset", "F", None)],
+    &[("tape-measure", "Tape Measure", "T", None), ("dimensions", "Dimensions", "", None)],
+    &[("protractor", "Protractor", "", None), ("text", "Text", "", None)],
+    &[("axes", "Axes", "", None)],
+    &[("orbit", "Orbit", "O", Some(Action::Tool(Tool::Orbit))), ("pan", "Pan", "H", Some(Action::Tool(Tool::Pan)))],
+    &[("zoom", "Zoom", "Z", Some(Action::Tool(Tool::Zoom))), ("zoom-window", "Zoom Window", "", Some(Action::Tool(Tool::ZoomWindow)))],
+    &[("zoom-extents", "Zoom Extents", "Shift+Z", Some(Action::ZoomExtents)), ("previous", "Previous", "", Some(Action::Previous))],
+    &[("section-plane", "Section Plane", "", Some(Action::Tool(Tool::SectionPlane)))],
 ];
 
 pub const MENUS: [&str; 8] = ["File", "Edit", "View", "Camera", "Draw", "Tools", "Window", "Help"];
@@ -1579,10 +1579,14 @@ impl App {
         let size = Vec2::splat(28.0);
         for row in TOOLBAR {
             ui.horizontal(|ui| {
-                for &(code, name, key, action) in row.iter() {
+                for &(icon, name, key, action) in row.iter() {
                     let selected = action == Some(Action::Tool(self.tool));
                     let tip = if key.is_empty() { name.to_owned() } else { format!("{name} ({key})") };
-                    let button = egui::Button::selectable(selected, code).min_size(size);
+                    // The icon shows at 20 pt inside the 28 pt button; egui greys it out with the
+                    // button when the tool is not built yet (ADR 0007).
+                    let texture = crate::icons::texture(ui.ctx(), icon);
+                    let image = egui::Image::from_texture(&texture).fit_to_exact_size(Vec2::splat(20.0));
+                    let button = egui::Button::selectable(selected, image).min_size(size);
                     let response = ui.add_enabled(action.is_some(), button).on_hover_text(&tip).on_disabled_hover_text(&tip);
                     if response.clicked()
                         && let Some(a) = action
@@ -2469,6 +2473,14 @@ mod tests {
                 "Orbit", "Pan", "Zoom", "Zoom Window", "Zoom Extents", "Previous", "Section Plane",
             ]
         );
+        // Every toolbar button names an embedded icon, and no embedded icon goes unused (ADR 0007).
+        let icons: Vec<&str> = TOOLBAR.iter().flat_map(|r| r.iter().map(|b| b.0)).collect();
+        for name in &icons {
+            assert!(crate::icons::ICONS.iter().any(|(n, _)| n == name), "no icon for {name:?}");
+        }
+        for (name, _) in crate::icons::ICONS {
+            assert!(icons.contains(&name), "the icon {name:?} is not on the toolbar");
+        }
         assert_eq!(MENUS, ["File", "Edit", "View", "Camera", "Draw", "Tools", "Window", "Help"]);
         assert_eq!(TRAY, ["Entity Info", "Materials", "Components", "Tags", "Scenes", "Outliner"]);
         let h = Harness::new();

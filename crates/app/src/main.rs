@@ -1,6 +1,7 @@
 //! sketchy: the app shell. `sketchy --screenshot <file.png>` renders one frame
 //! offscreen and saves it instead of opening a window.
 
+mod icons;
 mod line;
 mod pushpull;
 mod render;

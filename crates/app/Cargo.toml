@@ -7,6 +7,12 @@ version.workspace = true
 name = "sketchy"
 path = "src/main.rs"
 
+[build-dependencies]
+png = "0.18"
+resvg = "0.44"
+tiny-skia = "0.11"
+usvg = "0.44"
+
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 egui = { version = "0.38", features = ["default_fonts"] }
