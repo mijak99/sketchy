@@ -3,6 +3,7 @@
 
 mod line;
 mod render;
+mod shapes;
 mod ui;
 
 use std::sync::Arc;
@@ -299,4 +300,45 @@ mod tests {
         screenshot(OUT, &mut app, frames);
         assert_eq!(app.selection, selected, "the box only selects on release");
     }
+    /// A rectangle with a circle on it, a 2 Point Arc, a 5-sided circle and a circle being drawn; saves the window to target/shapes.png for a look against modeler-ux.md.
+    #[test]
+    #[ignore = "needs a GPU; writes target/shapes.png"]
+    fn shapes_screenshot() {
+        const OUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/shapes.png");
+        let mut app = ui::App::default();
+        screenshot(OUT, &mut app, vec![]);
+        // Pressed and released, or egui takes the next press of the same key for a repeat.
+        let key = |key| [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }).to_vec();
+        let mut frames = Vec::new();
+        let click = |frames: &mut Vec<Vec<Event>>, p: glam::DVec3| {
+            let pos = app.to_screen(p).expect("in view");
+            frames.push(vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                let button = Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+                frames.push(vec![Event::PointerMoved(pos), button]);
+            }
+        };
+        frames.push(key(Key::R));
+        click(&mut frames, dvec3(0.0, 0.0, 0.0));
+        click(&mut frames, dvec3(2000.0, 1500.0, 0.0));
+        frames.push(key(Key::C));
+        click(&mut frames, dvec3(1000.0, 750.0, 0.0));
+        click(&mut frames, dvec3(1500.0, 750.0, 0.0));
+        frames.push(key(Key::A));
+        click(&mut frames, dvec3(-1500.0, 0.0, 0.0));
+        click(&mut frames, dvec3(-500.0, 0.0, 0.0));
+        click(&mut frames, dvec3(-1000.0, 400.0, 0.0));
+        frames.push(key(Key::C));
+        frames.push("5s".chars().map(|c| Event::Text(c.to_string())).collect());
+        frames.push(key(Key::Enter));
+        click(&mut frames, dvec3(-1000.0, 1500.0, 0.0));
+        click(&mut frames, dvec3(-600.0, 1500.0, 0.0));
+        // A circle being drawn: its preview follows the cursor.
+        click(&mut frames, dvec3(500.0, -2000.0, 0.0));
+        frames.push(vec![Event::PointerMoved(app.to_screen(dvec3(1000.0, -1700.0, 0.0)).expect("in view"))]);
+        frames.push(vec![]);
+        screenshot(OUT, &mut app, frames);
+        assert_eq!(app.mesh.curves().len(), 3);
+    }
+
 }

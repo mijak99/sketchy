@@ -4,12 +4,13 @@ use egui::{Color32, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Stroke, Ve
 use glam::{DVec2, DVec3};
 use sketchy_core::camera::{Camera, StandardView};
 use sketchy_core::inference::{Arrow, DWELL, Engine, Inference, Kind, MeshIndex, Probe, pick, pick_entity};
-use sketchy_core::mesh::{Edge, EdgeId, Mesh};
+use sketchy_core::mesh::{Edge, EdgeId, Mesh, TOLERANCE};
 use sketchy_core::select::{self, Entity, Op, Selection};
 use sketchy_core::undo::History;
 use sketchy_core::units::{format_length, parse_length};
 
 use crate::line::{Commit, LineTool};
+use crate::shapes::{Shape, ShapeTool, Typed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -17,6 +18,7 @@ pub enum Tool {
     Lasso,
     Eraser,
     Line,
+    Shape(Shape),
     Orbit,
     Pan,
     Zoom,
@@ -40,9 +42,12 @@ pub const TOOLBAR: &[&[Button]] = &[
     &[("B", "Paint Bucket", "B", None), ("E", "Eraser", "E", Some(Action::Tool(Tool::Eraser)))],
     &[("G", "Make Component", "G", None)],
     &[("L", "Line", "L", Some(Action::Tool(Tool::Line)))],
-    &[("R", "Rectangle", "R", None), ("RR", "Rotated Rectangle", "", None)],
-    &[("C", "Circle", "C", None), ("Po", "Polygon", "", None)],
-    &[("A", "Arc", "", None), ("2A", "2 Point Arc", "A", None)],
+    &[
+        ("R", "Rectangle", "R", Some(Action::Tool(Tool::Shape(Shape::Rectangle)))),
+        ("RR", "Rotated Rectangle", "", Some(Action::Tool(Tool::Shape(Shape::RotatedRectangle)))),
+    ],
+    &[("C", "Circle", "C", Some(Action::Tool(Tool::Shape(Shape::Circle)))), ("Po", "Polygon", "", Some(Action::Tool(Tool::Shape(Shape::Polygon))))],
+    &[("A", "Arc", "", Some(Action::Tool(Tool::Shape(Shape::Arc)))), ("2A", "2 Point Arc", "A", Some(Action::Tool(Tool::Shape(Shape::TwoPointArc))))],
     &[("M", "Move", "M", None), ("P", "Push/Pull", "P", None)],
     &[("Q", "Rotate", "Q", None), ("FM", "Follow Me", "", None)],
     &[("Sc", "Scale", "S", None), ("F", "Offset", "F", None)],
@@ -177,6 +182,7 @@ pub struct App {
     index: MeshIndex,
     engine: Engine,
     line: LineTool,
+    shape: ShapeTool,
     /// The cursor's inference while a drawing tool is active.
     inference: Option<Inference>,
     /// Shift or Alt was down in the last frame.
@@ -210,6 +216,7 @@ impl Default for App {
             index: MeshIndex::default(),
             engine: Engine::default(),
             line: LineTool::default(),
+            shape: ShapeTool::new(Shape::Rectangle),
             inference: None,
             lock_held: false,
             typed: String::new(),
@@ -226,6 +233,7 @@ impl Default for App {
 pub fn hint(tool: Tool) -> &'static str {
     match tool {
         Tool::Line => "Select start point.",
+        Tool::Shape(s) => ShapeTool::new(s).hint(),
         Tool::Select => "Select objects. Shift to extend select. Drag mouse to select multiple.",
         Tool::Lasso => {
             "Drag a loop around objects: clockwise selects what is inside, counter-clockwise what it touches. Shift = Toggle, Alt = Add, Shift+Alt = Subtract."
@@ -293,6 +301,7 @@ impl App {
     fn cancel(&mut self) {
         self.escape();
         self.line = LineTool::default();
+        self.shape.forget();
     }
 
     /// Undo (`redo` false) or Redo (UNDO-002).
@@ -374,8 +383,55 @@ impl App {
             Tool::Line if self.line.start.is_some() => {
                 "Select end point or enter value. Shift or Alt = Lock inference, Arrows = Lock direction."
             }
+            Tool::Shape(_) => self.shape.hint(),
             t => hint(t),
         }
+    }
+
+    /// The tool takes values typed into the Measurements box (MEAS-001).
+    fn takes_values(&self) -> bool {
+        matches!(self.tool, Tool::Line | Tool::Shape(_))
+    }
+
+    /// The tool's next point starts from: the line's start, or the shape's last click.
+    fn reference(&self) -> Option<DVec3> {
+        match self.tool {
+            Tool::Shape(_) => self.shape.clicks().last().copied(),
+            _ => self.line.start,
+        }
+    }
+
+    /// A shape tool's click at the cursor, `pos` on screen.
+    fn shape_click(&mut self, pos: Pos2, p: DVec3) {
+        let face = if self.shape.clicks().is_empty() { self.face_under(pos, p) } else { None };
+        if self.shape.click(&mut self.mesh, face).is_some() {
+            let before = self.shape.before().expect("a commit keeps the mesh before it").clone();
+            self.commit(self.shape.shape.name(), before);
+        }
+        self.line_moved();
+    }
+
+    /// The normal of the face under `pos` on screen, when `p` lies in its plane (SHAPE-002).
+    fn face_under(&self, pos: Pos2, p: DVec3) -> Option<DVec3> {
+        let Some(Entity::Face(f)) = self.entity_at(pos, |_| false) else { return None };
+        let face = &self.mesh.faces()[f.0];
+        ((p - self.mesh.pos(face.outer[0].from)).dot(face.normal).abs() <= TOLERANCE).then_some(face.normal)
+    }
+
+    /// The inferred point on the shape's drawing plane, if it fixes one (SHAPE-002): an inferred point
+    /// projected onto the plane, else where the cursor's ray meets the plane, unless the inference
+    /// already lies in it.
+    fn on_plane(&self, inf: &Inference, pos: Pos2, alt: bool) -> DVec3 {
+        let Some((o, n)) = self.shape.plane(alt) else { return inf.point };
+        let point = matches!(inf.kind, Kind::Endpoint | Kind::Midpoint | Kind::Intersection | Kind::OnEdge);
+        if !point && (inf.point - o).dot(n).abs() > TOLERANCE {
+            let (ro, rd) = self.camera.ray(self.ndc(pos), self.aspect());
+            let t = (o - ro).dot(n) / rd.dot(n);
+            if t.is_finite() && t > 0.0 {
+                return ro + rd * t;
+            }
+        }
+        inf.point - n * (inf.point - o).dot(n)
     }
 
     /// The Line tool's click at `p`.
@@ -389,12 +445,29 @@ impl App {
 
     /// After the line's start point moves: the inference follows it, freed of locks.
     fn line_moved(&mut self) {
-        self.engine.reference = self.line.start;
+        self.engine.reference = self.reference();
         self.engine.clear_locks();
     }
 
     /// Enter in the Measurements box: applies the typed value to the active tool.
     fn apply_typed(&mut self) {
+        if let Tool::Shape(s) = self.tool {
+            let typed = self.shape.typed(&mut self.mesh, &self.typed);
+            match typed {
+                Typed::Committed(Commit::New) => {
+                    let before = self.shape.before().expect("a commit keeps the mesh before it").clone();
+                    self.commit(s.name(), before);
+                }
+                Typed::Committed(Commit::Amend) => self.mesh_changed(),
+                _ => {}
+            }
+            self.typed_bad = typed == Typed::Bad;
+            if !self.typed_bad {
+                self.line_moved();
+                self.typed.clear();
+            }
+            return;
+        }
         let toward = self.inference.as_ref().map(|i| i.point).or(self.line.start).unwrap_or_default();
         let before = self.mesh.clone();
         let committed = parse_length(&self.typed).and_then(|length| self.line.typed(&mut self.mesh, length, toward));
@@ -415,6 +488,7 @@ impl App {
     /// Esc: cancels the operation in progress.
     fn escape(&mut self) {
         self.line.escape();
+        self.shape.escape();
         self.marked = None;
         self.outline = None;
         self.line_moved();
@@ -433,6 +507,9 @@ impl App {
             Action::Tool(t) => {
                 if t != self.tool {
                     self.line = LineTool::default();
+                    if let Tool::Shape(s) = t {
+                        self.shape = ShapeTool::new(s);
+                    }
                     self.marked = None;
                     self.outline = None;
                     self.engine = Engine::default();
@@ -494,7 +571,7 @@ impl App {
         for event in events {
             match event {
                 // Values are typed straight away; once a value is started, letters go to it too (MEAS-001).
-                egui::Event::Text(t) if self.tool == Tool::Line => {
+                egui::Event::Text(t) if self.takes_values() => {
                     if self.typed_bad {
                         self.typed.clear();
                         self.typed_bad = false;
@@ -528,7 +605,8 @@ impl App {
                         Key::Delete => self.erase_selection(),
                         Key::Backspace if cfg!(target_os = "macos") => self.erase_selection(),
                         _ if m.ctrl || m.command || m.alt => {}
-                        _ if arrow.is_some() && self.tool == Tool::Line => {
+                        // Line, Arc and 2 Point Arc lock directions with the arrows (modeler-ux.md, Tools).
+                        _ if arrow.is_some() && matches!(self.tool, Tool::Line | Tool::Shape(Shape::Arc | Shape::TwoPointArc)) => {
                             let toward = self.inference.as_ref().map_or(DVec3::ZERO, |i| i.point);
                             self.engine.arrow(arrow.expect("matched"), toward);
                         }
@@ -538,6 +616,9 @@ impl App {
                                 (Key::Space, true) => Action::Tool(Tool::Lasso),
                                 (Key::E, false) => Action::Tool(Tool::Eraser),
                                 (Key::L, false) => Action::Tool(Tool::Line),
+                                (Key::R, false) => Action::Tool(Tool::Shape(Shape::Rectangle)),
+                                (Key::C, false) => Action::Tool(Tool::Shape(Shape::Circle)),
+                                (Key::A, false) => Action::Tool(Tool::Shape(Shape::TwoPointArc)),
                                 (Key::O, false) => Action::Tool(Tool::Orbit),
                                 (Key::H, false) => Action::Tool(Tool::Pan),
                                 (Key::Z, false) => Action::Tool(Tool::Zoom),
@@ -667,6 +748,10 @@ impl App {
         match self.tool {
             Tool::Zoom => ("Field of View", format!("{:.2} deg", self.camera.fov_deg)),
             Tool::Line if !self.typed.is_empty() => ("Length", self.typed.clone()),
+            Tool::Shape(_) => {
+                let (label, value) = self.shape.measurement();
+                (label, if self.typed.is_empty() { value } else { self.typed.clone() })
+            }
             Tool::Line => match (self.line.start, &self.inference) {
                 (Some(s), Some(i)) => ("Length", format_length(s.distance(i.point))),
                 _ => ("Length", String::new()),
@@ -769,7 +854,7 @@ impl App {
             }
         }
         match self.tool {
-            Tool::Line => self.line_input(ui, &response, latest, mods, time),
+            Tool::Line | Tool::Shape(_) => self.line_input(ui, &response, latest, mods, time),
             Tool::Select | Tool::Lasso => self.select_input(ui, &response, press, latest, mods),
             Tool::Eraser => self.eraser_input(ui, &response, latest, mods),
             _ => {}
@@ -893,8 +978,16 @@ impl App {
         // Hovering still for a moment sets the references (INF-005, INF-006).
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(DWELL));
         let mut inf = self.engine.infer(&self.mesh, &self.index, &probe(&self.camera, self.viewport, pos), time);
-        // Shift, or Alt in the Line tool except on macOS, locks the inference while held (INF-010).
-        let held = mods.shift || mods.alt && !cfg!(target_os = "macos");
+        // Shift, or Alt in the Line tool except on macOS, locks the inference while held (INF-010);
+        // Rectangle, Arc and 2 Point Arc have no lock (modeler-ux.md, Tools).
+        let mac = cfg!(target_os = "macos");
+        let held = match self.tool {
+            Tool::Line => mods.shift || mods.alt && !mac,
+            Tool::Shape(Shape::RotatedRectangle | Shape::Circle | Shape::Polygon) => mods.shift,
+            _ => false,
+        };
+        // The shape's Alt: Rectangle's draw-from-centre is Option on macOS, Rotated Rectangle's plane lock Command.
+        let alt = if mac && self.tool == Tool::Shape(Shape::RotatedRectangle) { mods.mac_cmd } else { mods.alt };
         if held != self.lock_held {
             if held {
                 self.engine.hold(&inf);
@@ -906,9 +999,20 @@ impl App {
         self.lock_held = held;
         // A click, or the release ending a drag, places a point (LINE-002).
         let pressed = response.hovered() && ui.input(|i| i.pointer.primary_pressed());
-        if pressed || response.drag_stopped_by(PointerButton::Primary) && self.line.start.is_some() {
-            self.line_click(inf.point);
+        let shape = matches!(self.tool, Tool::Shape(_));
+        if shape {
+            self.shape.hover(self.on_plane(&inf, pos, alt), alt);
+        }
+        if pressed || response.drag_stopped_by(PointerButton::Primary) && self.reference().is_some() {
+            if shape {
+                self.shape_click(pos, inf.point);
+            } else {
+                self.line_click(inf.point);
+            }
             inf = self.engine.infer(&self.mesh, &self.index, &probe(&self.camera, self.viewport, pos), time);
+            if shape {
+                self.shape.hover(self.on_plane(&inf, pos, alt), alt);
+            }
         }
         self.draw_inference(ui.painter(), &inf, pos);
         // The status bar is laid out before the viewport: show it the new length.
@@ -930,10 +1034,14 @@ impl App {
                 painter.line_segment([a, b], stroke);
             }
         }
-        if let Some(s) = self.line.start
-            && let (Some(a), Some(b)) = (self.to_screen(s), self.to_screen(inf.point))
-        {
-            painter.line_segment([a, b], Stroke::new(width, segment_colour(s, inf)));
+        // The segment or shape being drawn (LINE-003, SHAPE-008); a segment takes its inference's colour.
+        let preview = match self.tool {
+            Tool::Shape(_) => self.shape.preview(),
+            _ => self.line.start.map(|s| vec![s, inf.point]).unwrap_or_default(),
+        };
+        let colour = if preview.len() == 2 { segment_colour(preview[0], inf) } else { Color32::BLACK };
+        if let Some(points) = preview.iter().map(|&p| self.to_screen(p)).collect::<Option<Vec<Pos2>>>() {
+            painter.add(egui::Shape::line(points, Stroke::new(width, colour)));
         }
         let Some(p) = self.to_screen(inf.point) else { return };
         let (marker, colour) = shown_as(inf.kind);
@@ -1744,6 +1852,112 @@ mod tests {
         h.key(Key::E, Modifiers::NONE);
         h.path(&[(100.0, 400.0), (900.0, 400.0)]);
         assert_eq!(h.app.mesh.faces().len(), 1);
+    }
+
+    // SHAPE-001
+    #[test]
+    fn shape_001_keys_buttons_hints_and_labels() {
+        let mut h = Harness::new();
+        for (key, shape, label) in
+            [(Key::R, Shape::Rectangle, "Dimensions"), (Key::C, Shape::Circle, "Sides"), (Key::A, Shape::TwoPointArc, "Length")]
+        {
+            h.key(key, Modifiers::NONE);
+            assert_eq!(h.app.tool, Tool::Shape(shape));
+            assert_eq!(h.app.measurement().0, label);
+        }
+        for shape in [Shape::Rectangle, Shape::RotatedRectangle, Shape::Circle, Shape::Polygon, Shape::Arc, Shape::TwoPointArc] {
+            assert_eq!(find(shape.name()).3, Some(Action::Tool(Tool::Shape(shape))));
+            assert!(DRAW_MENU.contains(&shape.name()));
+        }
+        h.key(Key::R, Modifiers::NONE);
+        assert!(h.app.hint().starts_with("Select first corner."));
+        h.app.camera.set_view(StandardView::Top);
+        h.click_at(DVec3::ZERO);
+        assert!(h.app.hint().starts_with("Select opposite corner or enter value."));
+    }
+
+    // SHAPE-003, SHAPE-010, MEAS-001, UNDO-001
+    #[test]
+    fn shape_003_typed_size_from_the_centre_is_one_undo_step() {
+        let mut h = Harness::new();
+        h.app.camera.set_view(StandardView::Top);
+        h.key(Key::R, Modifiers::NONE);
+        h.click_at(DVec3::ZERO);
+        h.modifiers = Modifiers::ALT;
+        h.hover(DVec3::new(700.0, 300.0, 0.0));
+        h.type_text("2000,1000");
+        assert_eq!(h.app.measurement(), ("Dimensions", "2000,1000".to_owned()));
+        h.key(Key::Enter, Modifiers::ALT);
+        h.modifiers = Modifiers::NONE;
+        let (lo, hi) = h.app.mesh.bounds().unwrap();
+        assert!(lo.distance(DVec3::new(-1000.0, -500.0, 0.0)) < 1e-6 && hi.distance(DVec3::new(1000.0, 500.0, 0.0)) < 1e-6, "{lo} {hi}");
+        assert_eq!(h.app.mesh.faces().len(), 1);
+        h.type_text("500,500");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(h.app.steps.names(), (Some("Rectangle"), None));
+        assert!(h.app.mesh.bounds().unwrap().1.distance(DVec3::new(250.0, 250.0, 0.0)) < 1e-6);
+        h.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!(h.app.mesh, Mesh::new(), "the amended rectangle was one step");
+    }
+
+    // SHAPE-002, SHAPE-009
+    #[test]
+    fn shape_009_shapes_drawn_on_faces_split_them_in_their_plane() {
+        let mut h = Harness::new();
+        h.app.camera.set_view(StandardView::Top);
+        h.key(Key::R, Modifiers::NONE);
+        h.click_at(DVec3::new(-1000.0, -1000.0, 0.0));
+        h.click_at(DVec3::new(1000.0, 1000.0, 0.0));
+        assert_eq!(h.app.mesh.faces().len(), 1);
+        h.key(Key::C, Modifiers::NONE);
+        h.click_at(DVec3::new(30.0, 40.0, 0.0));
+        h.click_at(DVec3::new(530.0, 40.0, 0.0));
+        assert_eq!(h.app.mesh.faces().len(), 2);
+        assert!(h.app.mesh.faces().iter().any(|f| f.holes.len() == 1 && f.holes[0].len() == 24));
+        assert_eq!(h.app.steps.names().0, Some("Circle"));
+        // A circle started on an upright face lies in its plane.
+        let mut h = Harness::front();
+        let wall = [(-1000.0, -1000.0), (1000.0, -1000.0), (1000.0, 1000.0), (-1000.0, 1000.0), (-1000.0, -1000.0)];
+        h.app.mesh.add_polyline(&wall.map(|(x, z)| DVec3::new(x, 0.0, z)), None);
+        h.app.mesh_changed();
+        h.key(Key::C, Modifiers::NONE);
+        h.click_at(DVec3::new(30.0, 0.0, 40.0));
+        h.click_at(DVec3::new(330.0, 0.0, 40.0));
+        let curve = &h.app.mesh.curves()[0];
+        assert!(curve.normal.cross(DVec3::Y).length() < 1e-9, "{curve:?}");
+        assert!(h.app.mesh.vertices().iter().all(|v| v.pos.y.abs() < 1e-6));
+        assert_eq!(h.app.mesh.faces().len(), 2);
+    }
+
+    // SHAPE-006, INF-011
+    #[test]
+    fn shape_006_arrows_lock_the_chord_of_a_two_point_arc() {
+        let mut h = Harness::new();
+        h.app.camera.set_view(StandardView::Top);
+        h.key(Key::A, Modifiers::NONE);
+        h.click_at(DVec3::ZERO);
+        h.key(Key::ArrowLeft, Modifiers::NONE);
+        h.hover(DVec3::new(700.0, 900.0, 0.0));
+        let inf = h.app.inference.clone().unwrap();
+        assert!(inf.locked && inf.kind == Kind::Axis(1));
+        h.key(Key::Escape, Modifiers::NONE);
+        assert!(h.app.shape.clicks().is_empty(), "SHAPE-011");
+    }
+
+    // SHAPE-002, SHAPE-006
+    #[test]
+    fn shape_002_an_inferred_line_leaving_the_plane_gives_way_to_the_cursor() {
+        let mut h = Harness::new();
+        h.key(Key::A, Modifiers::NONE);
+        h.click_at(DVec3::new(-1500.0, 0.0, 0.0));
+        h.click_at(DVec3::new(-500.0, 0.0, 0.0));
+        // The blue axis through the end is inferred here; the bulge stays on the ground.
+        h.hover(DVec3::new(-1000.0, 400.0, 0.0));
+        assert_eq!(h.app.inference.as_ref().unwrap().kind, Kind::Axis(2));
+        h.click_at(DVec3::new(-1000.0, 400.0, 0.0));
+        let c = &h.app.mesh.curves()[0];
+        assert!(c.normal.cross(DVec3::Z).length() < 1e-9 && (c.sweep - 4.0 * (400.0f64 / 500.0).atan()).abs() < 1e-3, "{c:?}");
+        assert!(h.app.mesh.vertices().iter().all(|v| v.pos.z.abs() < 1e-6));
     }
 
 }

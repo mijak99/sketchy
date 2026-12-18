@@ -6,13 +6,14 @@ The geometry of one group or component definition ([ADR 0002](../adr/0002-planar
 
 - **Vertex**: an f64 position and the edges that meet there.
 - **Edge**: two vertices, the faces that use it, and hidden and soft states. An edge can bound any number of faces, or none. The states only change how it is drawn and picked; its parts keep them when it is split.
+- **Curve**: an arc, circle or polygon drawn as one: centre, normal, start vector (its length the radius), angle swept and number of segments, and whether it is a polygon. Each of its edges names it (an edge already on a curve keeps that one), the parts of a split edge keep naming it, and erasing heals only edges of the same curve, so a later edit can find and redraw the whole curve. Curves are kept in a vector that is never renumbered; a curve whose edges are all erased stays behind.
 - **Face**: a unit normal, an outer loop running counter-clockwise about the normal, and hole loops running clockwise. A loop is a cycle of half-edges; a half-edge is one use of an edge by one face, with the vertex it runs from.
 
 Entities live in vectors and are named by their index. Half-edges belong to faces rather than pairing up as twins, so non-manifold edges (three faces on one edge) and open surfaces need no special case. A loop may pass through a vertex twice, where a hole touches the boundary.
 
 ## Adding an edge
 
-`Mesh::add_edge(a, b)` is the one edit; the drawing tools call it once per segment.
+`Mesh::add_edge(a, b)` is the one edit; the drawing tools call it once per segment, through `Mesh::add_polyline(points, curve)`, which also names the curve on the edges each segment gave.
 
 1. Each end snaps to the nearest vertex within the tolerance, or becomes a new vertex that splits any edge it lies on. Splitting at a point up to the tolerance off an edge bends it, so its parts are split again at any vertex they pass within the tolerance, and a part that then joins the same two vertices as another edge merges into it.
 2. Every edge that crosses the segment adds a vertex at the crossing, splitting that edge.

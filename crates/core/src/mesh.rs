@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::iter::once;
 
-use glam::DVec3;
+use std::f64::consts::TAU;
+
+use glam::{DQuat, DVec3};
 use robust::{Coord, orient2d};
 
 /// Points closer than this, in millimetres, are the same point.
@@ -30,6 +32,38 @@ pub struct Edge {
     pub hidden: bool,
     /// Softened: not drawn, and not picked except to unsoften it.
     pub soft: bool,
+    /// The arc, circle or polygon the edge is a segment of (MESH-015).
+    pub curve: Option<CurveId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CurveId(pub usize);
+
+/// An arc, circle or polygon drawn as one, kept so it can be edited as one (MESH-015).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Curve {
+    pub centre: DVec3,
+    /// Unit vector; the curve turns counter-clockwise about it.
+    pub normal: DVec3,
+    /// From the centre to the first point: its length is the radius.
+    pub start: DVec3,
+    /// Angle swept from `start`, in radians about `normal`; a full turn for a circle or polygon.
+    pub sweep: f64,
+    pub segments: usize,
+    pub polygon: bool,
+}
+
+impl Curve {
+    /// Its `segments + 1` points in order, the last equal to the first for a full turn.
+    pub fn points(&self) -> Vec<DVec3> {
+        let n = self.segments as f64;
+        let mut points: Vec<DVec3> =
+            (0..=self.segments).map(|i| self.centre + DQuat::from_axis_angle(self.normal, self.sweep * i as f64 / n) * self.start).collect();
+        if (self.sweep.abs() - TAU).abs() < 1e-9 {
+            points[self.segments] = points[0];
+        }
+        points
+    }
 }
 
 /// One use of an edge by a face loop, running from `from` to the edge's other end.
@@ -53,6 +87,8 @@ pub struct Mesh {
     vertices: Vec<Vertex>,
     edges: Vec<Edge>,
     faces: Vec<Face>,
+    /// Indexed by `CurveId`; a curve whose edges are all erased stays.
+    curves: Vec<Curve>,
 }
 
 /// A cycle of directed edges, as vertex pairs, with the region it bounds on its left.
@@ -76,6 +112,10 @@ impl Mesh {
 
     pub fn faces(&self) -> &[Face] {
         &self.faces
+    }
+
+    pub fn curves(&self) -> &[Curve] {
+        &self.curves
     }
 
     pub fn pos(&self, v: VertexId) -> DVec3 {
@@ -174,6 +214,25 @@ impl Mesh {
         drawn
     }
 
+    /// Adds edges joining `points` in order, as `add_edge` does, naming `curve` on those of them
+    /// that are on no curve yet. Returns whether the mesh changed.
+    pub fn add_polyline(&mut self, points: &[DVec3], curve: Option<Curve>) -> bool {
+        let id = CurveId(self.curves.len());
+        let (edges, mut named) = (self.edges.len(), false);
+        for w in points.windows(2) {
+            for e in self.add_edge(w[0], w[1]) {
+                let edge = &mut self.edges[e.0];
+                if curve.is_some() && edge.curve.is_none() {
+                    (edge.curve, named) = (Some(id), true);
+                }
+            }
+        }
+        if let Some(c) = curve.filter(|_| named) {
+            self.curves.push(c);
+        }
+        named || self.edges.len() != edges
+    }
+
     /// Erases `edges` with the faces they bound, and `faces` (MESH-011). Coplanar faces the erased
     /// edges divided merge (MESH-012), and collinear edges they leave heal (MESH-013).
     pub fn erase(&mut self, edges: &[EdgeId], faces: &[FaceId]) {
@@ -266,14 +325,14 @@ impl Mesh {
     }
 
     /// Joins the two edges at each of `vertices` that has exactly two, collinear and with the
-    /// same hidden and soft states, into one edge (MESH-013).
+    /// same hidden and soft states and curve, into one edge (MESH-013, MESH-015).
     fn heal(&mut self, vertices: impl IntoIterator<Item = VertexId>) {
         let mut dead = HashSet::new();
         for v in vertices {
             let [e1, e2] = self.vertices[v.0].edges[..] else { continue };
             let other = |e: EdgeId| self.edges[e.0].ends.into_iter().find(|&w| w != v).expect("an edge has two ends");
             let (a, b) = (other(e1), other(e2));
-            let flags = |e: EdgeId| (self.edges[e.0].hidden, self.edges[e.0].soft);
+            let flags = |e: EdgeId| (self.edges[e.0].hidden, self.edges[e.0].soft, self.edges[e.0].curve);
             if flags(e1) != flags(e2) || interior_param(self.pos(v), self.pos(a), self.pos(b)).is_none() {
                 continue;
             }
@@ -381,7 +440,7 @@ impl Mesh {
 
     fn new_edge(&mut self, a: VertexId, b: VertexId) -> EdgeId {
         let e = EdgeId(self.edges.len());
-        self.edges.push(Edge { ends: [a, b], faces: Vec::new(), hidden: false, soft: false });
+        self.edges.push(Edge { ends: [a, b], faces: Vec::new(), hidden: false, soft: false, curve: None });
         self.vertices[a.0].edges.push(e);
         self.vertices[b.0].edges.push(e);
         e
@@ -430,8 +489,8 @@ impl Mesh {
         let [a, b] = self.edges[e.0].ends;
         let e2 = EdgeId(self.edges.len());
         let faces = self.edges[e.0].faces.clone();
-        let Edge { hidden, soft, .. } = self.edges[e.0];
-        self.edges.push(Edge { ends: [v, b], faces: faces.clone(), hidden, soft });
+        let Edge { hidden, soft, curve, .. } = self.edges[e.0];
+        self.edges.push(Edge { ends: [v, b], faces: faces.clone(), hidden, soft, curve });
         self.edges[e.0].ends = [a, v];
         let b_edges = &mut self.vertices[b.0].edges;
         let i = b_edges.iter().position(|&x| x == e).expect("edge listed at its end");

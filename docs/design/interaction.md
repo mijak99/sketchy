@@ -8,6 +8,8 @@ Each tool is a state machine fed with pointer and key events and the inference r
 
 The active edit context (the group or component being edited, or the top level) bounds what a tool can change: edits apply only to the mesh of the active context.
 
+The shape tools (Rectangle, Rotated Rectangle, Circle, Polygon, Arc, 2 Point Arc) share one state machine in the app (`shapes::ShapeTool`): the clicks so far, the normal of the face under the first click, the segment count and, for Arc, the angle swept, which follows the cursor so it can pass a half turn. Each stage names the plane its next point lies in, and the app turns the inference into a point on it: an inferred point is projected onto the plane, any other inference not in the plane gives way to where the cursor's ray meets it. The shape's geometry (rectangle corners, two-point arcs, bulge from a radius) is in `sketchy-core` (`shapes`). A typed value becomes the point the next click would have, so typing and clicking share one path; after a commit the tool keeps the mesh from before it and its state, and replays the last click with the value to amend it.
+
 ## Selection
 
 The Select and Lasso tools only change the selection, a set of edges and faces of the active context's mesh; edits empty it, since they renumber entities. A click picks with `inference::pick_entity`: the nearest visible edge within the inference radius, else the nearest face the cursor's ray hits. A box or lasso is a polygon in normalised device coordinates given to `select::within` in `sketchy-core`, which tests each edge and face projected by the camera (edges are clipped at the eye in perspective); the app only turns pointer input and modifiers into these calls.

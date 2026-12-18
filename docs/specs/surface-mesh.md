@@ -78,3 +78,7 @@ Where erasing edges leaves a vertex joining exactly two collinear edges with the
 ### MESH-014: Hidden and soft edges
 Status: approved
 An edge SHALL carry hidden and soft states that leave its geometry and faces unchanged. The parts of a split edge SHALL keep its states.
+
+### MESH-015: Curves
+Status: approved
+The edges of one arc, circle or polygon that were on no curve before SHALL name one curve record holding its centre, normal, start, angle swept, number of segments and whether it is a polygon, so it can be edited as one. The parts of a split edge SHALL keep its curve, and erasing edges SHALL heal only edges of the same curve.

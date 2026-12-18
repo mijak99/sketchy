@@ -5,5 +5,6 @@ pub mod camera;
 pub mod inference;
 pub mod mesh;
 pub mod select;
+pub mod shapes;
 pub mod undo;
 pub mod units;
