@@ -133,6 +133,7 @@ impl ApplicationHandler for Shell {
                     context: &self.app.path,
                     selection: &self.app.selection,
                     document: self.app.document,
+                    section: self.app.model.active_plane(&self.app.placements),
                 };
                 r.renderer.render(&r.device, &r.queue, &view, &self.ctx, output, &frame);
                 r.window.pre_present_notify();
@@ -202,6 +203,7 @@ fn screenshot(path: &str, app: &mut ui::App, frames: Vec<Vec<egui::Event>>) {
         context: &app.path,
         selection: &app.selection,
         document: app.document,
+        section: app.model.active_plane(&app.placements),
     };
     renderer.render(&device, &queue, &texture.create_view(&Default::default()), &ctx, output, &frame);
 
@@ -524,5 +526,37 @@ mod tests {
         app.request(ui::Then::New);
         screenshot(&out, &mut app, vec![vec![]]);
         assert_eq!(app.title(), "house.sketchy* - sketchy");
+    }
+
+    /// A box group on the Walls tag cut by an active section plane through its middle, the
+    /// Furniture tag hidden, two scenes and their tabs; saves target/sections.png for a look
+    /// against modeler-ux.md.
+    #[test]
+    #[ignore = "needs a GPU; writes target/sections.png"]
+    fn sections_screenshot() {
+        use sketchy_core::mesh::FaceId;
+        use sketchy_core::model::Tag;
+        use sketchy_core::section::SectionPlane;
+        const OUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sections.png");
+        let mut app = ui::App::default();
+        let p = [(0.0, 0.0), (2000.0, 0.0), (2000.0, 1000.0), (0.0, 1000.0), (0.0, 0.0)];
+        app.work.mesh.add_polyline(&p.map(|(x, y)| dvec3(x, y, 0.0)), None);
+        app.work.mesh.push_pull(FaceId(0), 1000.0, false);
+        app.mesh_changed();
+        app.selection = sketchy_core::select::all(&app.work.mesh);
+        app.make("Group".into(), true);
+        app.model.tags.push(Tag { name: "Walls".into(), visible: true });
+        app.model.tags.push(Tag { name: "Furniture".into(), visible: false });
+        app.set_tag(0, 1);
+        let id = app.model.new_id();
+        app.work.sections.push(SectionPlane { id, origin: dvec3(0.0, 500.0, 0.0), normal: glam::DVec3::Y });
+        app.model.active_section = Some((vec![], id));
+        app.mesh_changed();
+        app.scene_command("Add Scene");
+        app.scene_command("Add Scene");
+        screenshot(OUT, &mut app, vec![]);
+        app.run(ui::Action::ZoomExtents);
+        screenshot(OUT, &mut app, vec![vec![]]);
+        assert_eq!(app.model.scenes.len(), 2);
     }
 }

@@ -8,7 +8,8 @@ use std::path::PathBuf;
 
 use sketchy_core::inference::{Arrow, DWELL, Engine, Inference, Kind, MeshIndex, Placed, Probe, RADIUS_PX, pick, pick_entity, screen_nearest};
 use sketchy_core::mesh::{Edge, EdgeId, TOLERANCE, VertexId};
-use sketchy_core::model::{DefId, Definition, Model, Placement, Snapshot};
+use sketchy_core::model::{DefId, Definition, Model, Placement, Scene, Snapshot, Tag, UNTAGGED};
+use sketchy_core::section::SectionPlane;
 use sketchy_core::select::{self, Entity, Op, Selection};
 use sketchy_core::transform::{Bent, Items};
 use sketchy_core::undo::History;
@@ -39,6 +40,7 @@ pub enum Tool {
     Pan,
     Zoom,
     ZoomWindow,
+    SectionPlane,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -74,16 +76,18 @@ pub const TOOLBAR: &[&[Button]] = &[
     &[("O", "Orbit", "O", Some(Action::Tool(Tool::Orbit))), ("H", "Pan", "H", Some(Action::Tool(Tool::Pan)))],
     &[("Z", "Zoom", "Z", Some(Action::Tool(Tool::Zoom))), ("ZW", "Zoom Window", "", Some(Action::Tool(Tool::ZoomWindow)))],
     &[("ZE", "Zoom Extents", "Shift+Z", Some(Action::ZoomExtents)), ("Pv", "Previous", "", Some(Action::Previous))],
-    &[("SP", "Section Plane", "", None)],
+    &[("SP", "Section Plane", "", Some(Action::Tool(Tool::SectionPlane)))],
 ];
 
 pub const MENUS: [&str; 8] = ["File", "Edit", "View", "Camera", "Draw", "Tools", "Window", "Help"];
 pub const TRAY: [&str; 6] = ["Entity Info", "Materials", "Components", "Tags", "Scenes", "Outliner"];
 const DRAW_MENU: [&str; 7] = ["Line", "Arc", "2 Point Arc", "Rectangle", "Rotated Rectangle", "Circle", "Polygon"];
-const TOOLS_MENU: [&str; 15] = [
+const TOOLS_MENU: [&str; 16] = [
     "Select", "Lasso", "Eraser", "Paint Bucket", "Move", "Rotate", "Scale", "Push/Pull", "Follow Me",
-    "Offset", "Tape Measure", "Protractor", "Axes", "Dimensions", "Text",
+    "Offset", "Tape Measure", "Protractor", "Axes", "Dimensions", "Text", "Section Plane",
 ];
+/// Seconds a scene transition takes, SketchUp's default (SCN-005).
+const SCENE_SECS: f64 = 2.0;
 
 /// Orbit speed, radians per point dragged.
 const ORBIT_SPEED: f64 = 0.006;
@@ -98,6 +102,9 @@ const BLUE_AXIS: Color32 = Color32::from_rgb(26, 26, 217);
 const MAGENTA: Color32 = Color32::from_rgb(230, 0, 230);
 /// Selected entities, the selection box and edges the Eraser has marked.
 const SELECTED: Color32 = Color32::from_rgb(0, 0, 255);
+/// Section planes: the active one, and the others (SCN-008).
+const SECTION_ACTIVE: Color32 = Color32::from_rgb(255, 120, 0);
+const SECTION: Color32 = Color32::from_rgb(120, 120, 120);
 
 /// What the Eraser does to the edges it marks (ERASE-003).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,6 +179,7 @@ fn items_of<'a>(entities: impl IntoIterator<Item = &'a Entity>) -> Items {
             Entity::Edge(x) => items.edges.push(x),
             Entity::Face(f) => items.faces.push(f),
             Entity::Instance(i) => items.instances.push(i),
+            Entity::Section(i) => items.sections.push(i),
         }
     }
     items
@@ -293,6 +301,12 @@ pub struct App {
     pub document: u64,
     /// The window may close.
     quit: bool,
+    /// The scene last added or gone to, which Update, Delete and the moves act on (SCN-004).
+    scene: Option<usize>,
+    /// A scene transition under way: from, to, and when it started (SCN-005).
+    transition: Option<(Camera, Camera, f64)>,
+    /// Where the active section plane cuts the faces drawn (SCN-007).
+    cut: Vec<[DVec3; 2]>,
     /// What the next file dialog answers in tests.
     #[cfg(test)]
     picked: Option<PathBuf>,
@@ -345,6 +359,9 @@ impl Default for App {
             saved_label: String::new(),
             document: 0,
             quit: false,
+            scene: None,
+            transition: None,
+            cut: Vec::new(),
             #[cfg(test)]
             picked: None,
         };
@@ -401,6 +418,7 @@ pub fn hint(tool: Tool) -> &'static str {
         Tool::Pan => "Drag in direction to pan.",
         Tool::Zoom => "Drag up or down to zoom. Shift = Change Field of View.",
         Tool::ZoomWindow => "Select corner of zoom window.",
+        Tool::SectionPlane => "Place section plane on a face.",
     }
 }
 
@@ -464,9 +482,10 @@ impl App {
         self.refresh();
     }
 
-    /// Rebuilds the placements and the indexes of the meshes that changed (GRP-010), and empties the selection.
+    /// Rebuilds the placements of what the tags show (SCN-002), the indexes of the meshes that
+    /// changed (GRP-010) and the section cut, and empties the selection.
     fn refresh(&mut self) {
-        self.placements = self.model.placements();
+        self.placements = self.model.visible(&self.path);
         for p in &self.placements {
             let def = &self.model.defs[p.def];
             match self.indexes.get(&p.def) {
@@ -477,6 +496,221 @@ impl App {
             }
         }
         self.selection.clear();
+        self.recut();
+    }
+
+    /// Finds where the active section plane cuts the faces drawn (SCN-007).
+    fn recut(&mut self) {
+        self.cut = match self.model.active_plane(&self.placements) {
+            Some(s) => self.placements.iter().flat_map(|p| s.cut(&self.model.defs[p.def].mesh, &p.transform)).collect(),
+            None => Vec::new(),
+        };
+    }
+
+    /// A section plane's outline in model coordinates: the model's box seen along the plane's
+    /// normal, a little larger, or a 2 m square in an empty model (SCN-008).
+    fn section_corners(&self, s: &SectionPlane) -> [DVec3; 4] {
+        let u = s.normal.cross(DVec3::Z).try_normalize().unwrap_or_else(|| s.normal.cross(DVec3::X).normalize());
+        let v = s.normal.cross(u);
+        let at = |p: DVec3| DVec2::new((p - s.origin).dot(u), (p - s.origin).dot(v));
+        let (lo, hi) = match self.model_bounds() {
+            Some(b) => corners(b).iter().fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(lo, hi), &p| (lo.min(at(p)), hi.max(at(p)))),
+            None => (DVec2::splat(-1000.0), DVec2::splat(1000.0)),
+        };
+        let m = DVec2::splat(((hi - lo).max_element() * 0.1).max(100.0));
+        let (lo, hi) = (lo - m, hi + m);
+        [(lo.x, lo.y), (hi.x, lo.y), (hi.x, hi.y), (lo.x, hi.y)].map(|(a, b)| s.origin + u * a + v * b)
+    }
+
+    /// Draws a section plane: its outline and an arrow at each corner the way its normal points (SCN-008).
+    fn draw_section(&self, painter: &egui::Painter, s: &SectionPlane, colour: Color32) {
+        let corners = self.section_corners(s);
+        let stroke = Stroke::new(1.5, colour);
+        let length = corners[0].distance(corners[1]) * 0.08;
+        for (k, &c) in corners.iter().enumerate() {
+            let (Some(a), Some(b)) = (self.to_screen(c), self.to_screen(corners[(k + 1) % 4])) else { continue };
+            painter.line_segment([a, b], stroke);
+            let Some(tip) = self.to_screen(c + s.normal * length) else { continue };
+            painter.line_segment([a, tip], stroke);
+            let back = (a - tip).normalized() * 7.0;
+            for turn in [0.5f32, -0.5] {
+                painter.line_segment([tip, tip + egui::emath::Rot2::from_angle(turn) * back], stroke);
+            }
+        }
+    }
+
+    /// The section plane of the edit context whose outline passes within the inference radius of `p` (SCN-008).
+    fn section_at(&self, p: Pos2) -> Option<usize> {
+        let near = |a: Pos2, b: Pos2| {
+            let ab = b - a;
+            let t = ((p - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
+            p.distance(a + ab * t) <= RADIUS_PX as f32
+        };
+        (0..self.work.sections.len()).find(|&i| {
+            let c = self.section_corners(&self.work.sections[i]).map(|q| self.to_screen(q));
+            (0..4).any(|k| matches!((c[k], c[(k + 1) % 4]), (Some(a), Some(b)) if near(a, b)))
+        })
+    }
+
+    /// The Section Plane tool: shows the plane on the face under the cursor, and a click places it
+    /// there, facing into the face, as the active section plane (SCN-006).
+    fn section_input(&mut self, ui: &egui::Ui, response: &egui::Response, pointer: Option<Pos2>) {
+        let Some(pos) = pointer.filter(|p| self.viewport.contains(*p)) else { return };
+        let Some((k, Entity::Face(f))) = self.pick_at(pos, |_| false) else { return };
+        let Some(origin) = pick(&placed(&self.model, &self.indexes, &self.placements), &probe(&self.camera, self.viewport, pos)) else { return };
+        let t = self.placements[k].transform;
+        let normal = -(t.matrix3.inverse().transpose() * self.model.defs[self.placements[k].def].mesh.faces()[f.0].normal).normalize();
+        let plane = SectionPlane { id: 0, origin, normal };
+        self.draw_section(ui.painter(), &plane, SECTION_ACTIVE);
+        if response.clicked_by(PointerButton::Primary) {
+            let id = self.model.new_id();
+            self.cancel();
+            self.work.sections.push(SectionPlane { id, ..plane });
+            self.model.active_section = Some((self.path.clone(), id));
+            self.commit("Section Plane");
+        }
+    }
+
+    /// Activate on section plane `i` of the edit context: makes it the one plane cutting the view,
+    /// or, when it already is, cuts with none (SCN-008).
+    pub fn activate(&mut self, i: usize) {
+        let r = Some((self.path.clone(), self.work.sections[i].id));
+        self.model.active_section = if self.model.active_section == r { None } else { r };
+        self.edits += 1;
+        self.recut();
+    }
+
+    /// Reverse on section plane `i` of the edit context: turns it to cut the other side, as one undo step (SCN-008).
+    pub fn reverse(&mut self, i: usize) {
+        self.cancel();
+        self.work.sections[i].normal = -self.work.sections[i].normal;
+        self.commit("Reverse");
+        self.selection = Selection::from([Entity::Section(i)]);
+    }
+
+    /// The tags, active section plane and camera a scene stores (SCN-004).
+    fn view_state(&self, name: String) -> Scene {
+        let hidden = (0..self.model.tags.len()).filter(|&t| !self.model.tags[t].visible).collect();
+        Scene { name, camera: self.camera, hidden, section: self.model.active_section.clone() }
+    }
+
+    /// Goes to scene `i`: its tags and section plane at once, its camera by a transition (SCN-005).
+    pub fn go_to_scene(&mut self, i: usize) {
+        let scene = self.model.scenes[i].clone();
+        let tags: Vec<bool> = (0..self.model.tags.len()).map(|t| t == UNTAGGED || !scene.hidden.contains(&t)).collect();
+        if tags != self.model.tags.iter().map(|t| t.visible).collect::<Vec<_>>() || self.model.active_section != scene.section {
+            self.model.tags.iter_mut().zip(tags).for_each(|(t, v)| t.visible = v);
+            self.model.active_section = scene.section;
+            self.edits += 1;
+            self.refresh();
+        }
+        self.remember();
+        self.transition = Some((self.camera, scene.camera, self.now));
+        self.scene = Some(i);
+    }
+
+    /// The Scenes panel's commands (SCN-004).
+    pub fn scene_command(&mut self, command: &str) {
+        let n = self.model.scenes.len();
+        match (command, self.scene) {
+            ("Add Scene", _) => {
+                let name = (1..).map(|k| format!("Scene {k}")).find(|s| !self.model.scenes.iter().any(|x| x.name == *s)).expect("names run out");
+                self.model.scenes.push(self.view_state(name));
+                self.scene = Some(n);
+            }
+            ("Update Scene", Some(i)) => self.model.scenes[i] = self.view_state(self.model.scenes[i].name.clone()),
+            ("Delete Scene", Some(i)) => {
+                self.model.scenes.remove(i);
+                self.scene = None;
+            }
+            ("Move Scene Up", Some(i)) if i > 0 => {
+                self.model.scenes.swap(i, i - 1);
+                self.scene = Some(i - 1);
+            }
+            ("Move Scene Down", Some(i)) if i + 1 < n => {
+                self.model.scenes.swap(i, i + 1);
+                self.scene = Some(i + 1);
+            }
+            _ => return,
+        }
+        self.edits += 1;
+    }
+
+    /// Shows or hides tag `t` (SCN-002).
+    pub fn set_tag_visible(&mut self, t: usize, visible: bool) {
+        if t != UNTAGGED && self.model.tags[t].visible != visible {
+            self.model.tags[t].visible = visible;
+            self.edits += 1;
+            self.refresh();
+        }
+    }
+
+    /// The Tags panel: Add Tag, then each tag's visibility and name, Untagged first (SCN-001).
+    fn tags_panel(&mut self, ui: &mut egui::Ui) {
+        if ui.button("Add Tag").clicked() {
+            let name = self.model.new_tag_name("Tag");
+            self.model.tags.push(Tag { name, visible: true });
+            self.edits += 1;
+        }
+        let mut shown = None;
+        let mut renamed = false;
+        for (i, tag) in self.model.tags.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                let mut visible = tag.visible;
+                if ui.add_enabled(i != UNTAGGED, egui::Checkbox::without_text(&mut visible)).on_hover_text("Visible").changed() {
+                    shown = Some((i, visible));
+                }
+                if i == UNTAGGED {
+                    ui.label(&tag.name);
+                } else {
+                    renamed |= ui.text_edit_singleline(&mut tag.name).changed();
+                }
+            });
+        }
+        if renamed {
+            self.edits += 1;
+        }
+        if let Some((i, v)) = shown {
+            self.set_tag_visible(i, v);
+        }
+    }
+
+    /// The Scenes panel: its commands, then the scenes in order; a click goes to one (SCN-004).
+    fn scenes_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for (label, command) in [("+", "Add Scene"), ("-", "Delete Scene"), ("Update", "Update Scene"), ("Up", "Move Scene Up"), ("Down", "Move Scene Down")] {
+                let enabled = command == "Add Scene" || self.scene.is_some();
+                if ui.add_enabled(enabled, egui::Button::new(label)).on_hover_text(command).clicked() {
+                    self.scene_command(command);
+                }
+            }
+        });
+        for i in 0..self.model.scenes.len() {
+            if ui.selectable_label(self.scene == Some(i), &self.model.scenes[i].name).clicked() {
+                self.go_to_scene(i);
+            }
+        }
+    }
+
+    /// Entity Info's Tag list for one selected group or component (SCN-003).
+    fn tag_list(&mut self, ui: &mut egui::Ui) {
+        let (1, Some(&Entity::Instance(i))) = (self.selection.len(), self.selection.first()) else { return };
+        let tag = self.work.instances[i].tag;
+        let mut chosen = tag;
+        egui::ComboBox::from_label("Tag").selected_text(&self.model.tags[tag].name).show_ui(ui, |ui| {
+            for (t, x) in self.model.tags.iter().enumerate() {
+                ui.selectable_value(&mut chosen, t, &x.name);
+            }
+        });
+        if chosen != tag {
+            self.set_tag(i, chosen);
+        }
+    }
+
+    /// Puts instance `i` of the edit context on tag `t`, as one undo step (SCN-003).
+    pub fn set_tag(&mut self, i: usize, t: usize) {
+        self.command("Tag", |m, d| m.defs[d].instances[i].tag = t);
+        self.selection = Selection::from([Entity::Instance(i)]);
     }
 
     /// Records a tool commit as one undo step holding the edit context's definition before it (UNDO-001).
@@ -616,7 +850,7 @@ impl App {
 
     /// The Outliner's rows: each instance's path from the top level and its name, in nesting order (GRP-011).
     pub fn outline(&self) -> Vec<(Vec<usize>, String)> {
-        let mut rows: Vec<(Vec<usize>, String)> = self.placements[1..]
+        let mut rows: Vec<(Vec<usize>, String)> = self.model.placements()[1..]
             .iter()
             .map(|p| {
                 let def = &self.model.defs[p.def];
@@ -695,6 +929,9 @@ impl App {
         for i in self.selected_instances() {
             self.work.instances.remove(i);
         }
+        for &i in items.sections.iter().rev() {
+            self.work.sections.remove(i);
+        }
         self.work.mesh.erase(&items.edges, &items.faces);
         self.cancel();
         self.commit("Erase");
@@ -743,6 +980,7 @@ impl App {
                 format!("Edge\nLength {}", format_length(a.distance(b)))
             }
             (1, Some(Entity::Face(_))) => "Face".to_owned(),
+            (1, Some(Entity::Section(_))) => "Section Plane".to_owned(),
             // A group shows its name, a component its definition's name and how many instances it has (GRP-012).
             (1, Some(&Entity::Instance(i))) => {
                 let d = self.work.instances[i].def;
@@ -929,6 +1167,8 @@ impl App {
 
     /// Records the camera for Previous before a navigation changes it.
     fn remember(&mut self) {
+        // Navigating stops a scene transition where it is (SCN-005).
+        self.transition = None;
         // Unbounded: a camera is 80 bytes, so even a long session stays small.
         self.history.push(self.camera);
     }
@@ -959,6 +1199,7 @@ impl App {
                 self.camera.zoom_extents(self.model_bounds(), self.aspect());
             }
             Action::Previous => {
+                self.transition = None;
                 if let Some(c) = self.history.pop() {
                     self.camera = c;
                 }
@@ -987,6 +1228,15 @@ impl App {
     /// Lays out the whole window for one frame and handles its input.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         self.files(ui.ctx());
+        if let Some((from, to, start)) = self.transition {
+            let t = ((self.now - start) / SCENE_SECS).clamp(0.0, 1.0);
+            self.camera = from.lerp(&to, t * t * (3.0 - 2.0 * t));
+            if t >= 1.0 {
+                self.transition = None;
+            } else {
+                ui.ctx().request_repaint();
+            }
+        }
         self.shortcuts(ui.ctx());
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         // While a file is read, nothing may change the document it replaces (FILE-007).
@@ -998,14 +1248,29 @@ impl App {
         if self.show_tray {
             egui::Panel::right("tray").min_size(240.0).show(ui, |ui| {
                 for name in TRAY {
-                    egui::CollapsingHeader::new(name).default_open(name == "Entity Info").show(ui, |ui| {
-                        if name == "Entity Info" {
+                    egui::CollapsingHeader::new(name).default_open(matches!(name, "Entity Info" | "Tags" | "Scenes")).show(ui, |ui| match name {
+                        "Entity Info" => {
                             ui.label(self.entity_info());
-                        } else if name == "Outliner" {
-                            self.outliner(ui);
+                            self.tag_list(ui);
                         }
+                        "Tags" => self.tags_panel(ui),
+                        "Scenes" => self.scenes_panel(ui),
+                        "Outliner" => self.outliner(ui),
+                        _ => {}
                     });
                 }
+            });
+        }
+        // Scene tabs above the viewport, one per scene in order (SCN-005).
+        if !self.model.scenes.is_empty() {
+            egui::Panel::top("scene tabs").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for i in 0..self.model.scenes.len() {
+                        if ui.selectable_label(self.scene == Some(i), &self.model.scenes[i].name).clicked() {
+                            self.go_to_scene(i);
+                        }
+                    }
+                });
             });
         }
         egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui));
@@ -1064,6 +1329,18 @@ impl App {
             let label = if self.model.defs[self.work.instances[i].def].group { "Edit Group" } else { "Edit Component" };
             if ui.button(label).clicked() {
                 self.enter(i);
+                ui.close();
+            }
+        }
+        // A section plane's own commands (SCN-008).
+        if let (1, Some(&Entity::Section(i))) = (self.selection.len(), self.selection.first()) {
+            let active = self.model.active_section == Some((self.path.clone(), self.work.sections[i].id));
+            if ui.add(egui::Button::selectable(active, "Activate")).clicked() {
+                self.activate(i);
+                ui.close();
+            }
+            if ui.button("Reverse").clicked() {
+                self.reverse(i);
                 ui.close();
             }
         }
@@ -1445,12 +1722,32 @@ impl App {
         // A right-click on what is not selected selects it, then the context menu opens (modeler-ux.md, Context menu).
         if response.secondary_clicked()
             && let Some(p) = response.interact_pointer_pos()
-            && let Some(e) = self.entity_at(p, |e| !e.soft)
+            && let Some(e) = self.section_at(p).map(Entity::Section).or_else(|| self.entity_at(p, |e| !e.soft))
             && !self.selection.contains(&e)
         {
             self.selection = Selection::from([e]);
         }
         response.context_menu(|ui| self.context_menu(ui));
+        // The section cut, then the section planes drawn (SCN-007, SCN-008).
+        for [a, b] in &self.cut {
+            if let (Some(a), Some(b)) = (self.to_screen(*a), self.to_screen(*b)) {
+                ui.painter().line_segment([a, b], Stroke::new(3.0, Color32::BLACK));
+            }
+        }
+        let active = self.model.active_plane(&self.placements);
+        for p in &self.placements {
+            for (i, s) in self.model.defs[p.def].sections.iter().enumerate() {
+                let s = s.mapped(&p.transform);
+                let colour = if p.path == self.path && self.selection.contains(&Entity::Section(i)) {
+                    SELECTED
+                } else if active == Some(s) {
+                    SECTION_ACTIVE
+                } else {
+                    SECTION
+                };
+                self.draw_section(ui.painter(), &s, colour);
+            }
+        }
         // A selected instance shows its box in blue (GRP-004).
         for i in self.selected_instances() {
             let Some(c) = self.instance_box(i) else { continue };
@@ -1469,6 +1766,7 @@ impl App {
             Tool::Move => self.move_input(ui, &response, latest, mods, time),
             Tool::Rotate => self.rotate_input(ui, &response, latest, time),
             Tool::Scale => self.scale_input(ui, &response, latest, mods, time),
+            Tool::SectionPlane => self.section_input(ui, &response, latest),
             _ => {}
         }
     }
@@ -1519,7 +1817,7 @@ impl App {
         {
             return Some(Items { vertices: vec![VertexId(v)], ..Default::default() });
         }
-        self.entity_at(pos, |e| !e.soft).map(|e| items_of(&[e]))
+        self.section_at(pos).map(Entity::Section).or_else(|| self.entity_at(pos, |e| !e.soft)).map(|e| items_of(&[e]))
     }
 
     /// Draws `items` as selected, to show what a click would act on.
@@ -1744,7 +2042,9 @@ impl App {
         {
             let hit = self.pick_at(p, |e| !e.soft);
             let picked = self.entity_at(p, |e| !e.soft);
-            if !self.path.is_empty() && hit.is_none_or(|(k, _)| self.owner(k) == Owner::Outside) {
+            if let Some(s) = self.section_at(p) {
+                select::apply(&mut self.selection, op, [Entity::Section(s)]);
+            } else if !self.path.is_empty() && hit.is_none_or(|(k, _)| self.owner(k) == Owner::Outside) {
                 // A click outside the edit context closes it, back to the context holding what was clicked (GRP-005).
                 let depth = hit.map_or(0, |(k, _)| self.placements[k].path.iter().zip(&self.path).take_while(|(a, b)| a == b).count());
                 self.leave(depth);
@@ -1823,7 +2123,8 @@ impl App {
     /// Select All: every edge that is not hidden, every face and every instance (SEL-007).
     fn select_all(&mut self) {
         self.selection = select::all(&self.work.mesh);
-        self.selection.extend((0..self.work.instances.len()).map(Entity::Instance));
+        let shown = (0..self.work.instances.len()).filter(|&i| self.model.tags[self.work.instances[i].tag].visible);
+        self.selection.extend(shown.map(Entity::Instance));
     }
 
     /// The Eraser: marks the edges the cursor passes while the button is down, then applies (ERASE-002).
@@ -1984,6 +2285,12 @@ impl App {
             (_, Some((items, t))) => {
                 let mut s = self.work.mesh.transformed_edges(items, &t, copy);
                 s.extend(items.instances.iter().flat_map(|&i| self.instance_edges(i, &t)));
+                if !copy {
+                    for &i in &items.sections {
+                        let c = self.section_corners(&self.work.sections[i].mapped(&t));
+                        s.extend((0..4).map(|k| [c[k], c[(k + 1) % 4]]));
+                    }
+                }
                 s
             }
             _ => Vec::new(),
@@ -3488,6 +3795,14 @@ mod tests {
         assert_eq!((h.app.path.clone(), h.app.selection.clone()), (vec![], Selection::from([Entity::Instance(0)])));
     }
 
+    /// The model in the file at `path`, without the view saved with it (SCN-009).
+    fn read(path: &std::path::Path) -> Result<Model, String> {
+        sketchy_core::file::read(path).map(|mut m| {
+            m.camera = None;
+            m
+        })
+    }
+
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("sketchy-ui-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -3506,7 +3821,6 @@ mod tests {
     // FILE-001, FILE-002, FILE-005, FILE-007
     #[test]
     fn file_001_file_002_save_new_open_and_save_as() {
-        use sketchy_core::file::read;
         let dir = temp_dir("commands");
         let mut h = Harness::new();
         assert_eq!(h.app.title(), "Untitled - sketchy");
@@ -3568,7 +3882,7 @@ mod tests {
         h.key(Key::N, Modifiers::COMMAND);
         h.app.picked = Some(dir.join("a.sketchy"));
         h.app.answer_save(Some(true));
-        assert_eq!(sketchy_core::file::read(&dir.join("a.sketchy")).unwrap(), drawn, "Save writes the file");
+        assert_eq!(read(&dir.join("a.sketchy")).unwrap(), drawn, "Save writes the file");
         assert_eq!((h.app.title(), &h.app.model), ("Untitled - sketchy".to_owned(), &Model::default()), "and goes on");
 
         ground_rect(&mut h, &[]);
@@ -3615,7 +3929,7 @@ mod tests {
     // FILE-008
     #[test]
     fn file_008_autosave_writes_a_recovery_copy_that_saving_and_closing_delete() {
-        use sketchy_core::file::{read, recovery};
+        use sketchy_core::file::recovery;
         let dir = temp_dir("autosave");
         let path = dir.join("house.sketchy");
         let copy = recovery(&path);
@@ -3682,7 +3996,7 @@ mod tests {
     // FILE-009
     #[test]
     fn file_009_recovery_copy_offered_after_a_crash() {
-        use sketchy_core::file::{read, recovery};
+        use sketchy_core::file::recovery;
         let dir = temp_dir("recovery");
         let path = dir.join("house.sketchy");
         let copy = recovery(&path);
@@ -3748,5 +4062,170 @@ mod tests {
         settle(&mut h);
         assert!(matches!(&h.app.ask, Some(Ask::Failed(m)) if m == "Could not open \"house.sketchy\": not there"));
         assert_eq!((h.app.title(), &h.app.model), ("Untitled* - sketchy".to_owned(), &drawn));
+    }
+
+    /// A 1000 x 800 x 1000 box at the origin, seen from the Iso view.
+    fn boxed_scene(h: &mut Harness) {
+        use sketchy_core::mesh::FaceId;
+        h.app.camera = Camera::default();
+        let p = [(0.0, 0.0), (1000.0, 0.0), (1000.0, 800.0), (0.0, 800.0), (0.0, 0.0)];
+        h.app.work.mesh.add_polyline(&p.map(|(x, y)| DVec3::new(x, y, 0.0)), None);
+        h.app.work.mesh.push_pull(FaceId(0), 1000.0, false);
+        h.app.mesh_changed();
+        assert_eq!(h.app.work.mesh.bounds(), Some((DVec3::ZERO, DVec3::new(1000.0, 800.0, 1000.0))));
+        h.frame(vec![]);
+    }
+
+    // SCN-001, SCN-002, SCN-003
+    #[test]
+    fn scn_002_scn_003_a_hidden_tag_hides_its_groups_from_view_picks_and_snaps() {
+        let mut h = Harness::new();
+        grouped(&mut h, true);
+        let name = h.app.model.new_tag_name("Tag");
+        h.app.model.tags.push(Tag { name, visible: true });
+        assert_eq!(h.app.work.instances[0].tag, UNTAGGED, "a new group is Untagged");
+        h.app.selection = Selection::from([Entity::Instance(0)]);
+        h.app.set_tag(0, 1);
+        assert_eq!((h.app.work.instances[0].tag, h.app.steps.names().0), (1, Some("Tag")));
+        assert_eq!(h.app.selection, Selection::from([Entity::Instance(0)]), "it stays selected");
+        h.app.set_tag_visible(UNTAGGED, false);
+        assert!(h.app.model.tags[UNTAGGED].visible, "Untagged is always shown");
+
+        h.app.set_tag_visible(1, false);
+        assert!(h.app.modified());
+        assert_eq!(h.app.placements.len(), 1, "the group is not drawn");
+        assert_eq!(h.app.outline().len(), 1, "the Outliner still lists it");
+        h.clicks(DVec3::new(500.0, 400.0, 0.0), 1);
+        assert!(h.app.selection.is_empty(), "it is not picked");
+        h.app.select_all();
+        assert!(h.app.selection.is_empty(), "nor selected by Select All");
+        h.key(Key::L, Modifiers::NONE);
+        h.hover(DVec3::new(1003.0, 802.0, 0.0));
+        assert_ne!(h.app.inference.clone().expect("inferred").kind, Kind::Endpoint, "nor snapped to");
+
+        h.app.set_tag_visible(1, true);
+        h.hover(DVec3::new(1003.0, 802.0, 0.0));
+        assert_eq!(h.app.inference.clone().expect("inferred").kind, Kind::Endpoint);
+        h.key(Key::Escape, Modifiers::NONE);
+        h.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!(h.app.work.instances[0].tag, UNTAGGED, "undo takes the tag back");
+    }
+
+    // SCN-004, SCN-005
+    #[test]
+    fn scn_004_scn_005_scenes_store_views_and_tabs_animate_the_camera() {
+        let mut h = Harness::new();
+        grouped(&mut h, true);
+        let without_tabs = h.app.viewport;
+        let name = h.app.model.new_tag_name("Tag");
+        h.app.model.tags.push(Tag { name, visible: true });
+        h.app.set_tag(0, 1);
+        h.app.scene_command("Add Scene");
+        let top = h.app.camera;
+        h.app.set_tag_visible(1, false);
+        h.app.camera.set_view(StandardView::Front);
+        h.app.scene_command("Add Scene");
+        let front = h.app.camera;
+        let names = |h: &Harness| h.app.model.scenes.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+        assert_eq!((names(&h), h.app.scene), (vec!["Scene 1".to_owned(), "Scene 2".to_owned()], Some(1)));
+        assert_eq!((h.app.model.scenes[0].hidden.clone(), h.app.model.scenes[1].hidden.clone()), (vec![], vec![1]));
+        h.frame(vec![]);
+        assert!(h.app.viewport.top() > without_tabs.top() + 10.0, "scene tabs sit above the viewport");
+
+        h.app.go_to_scene(0);
+        assert_eq!(h.app.placements.len(), 2, "its tags show at once");
+        assert_eq!(h.app.camera, front, "the camera starts where it was");
+        for _ in 0..10 {
+            h.frame(vec![]);
+        }
+        assert!(h.app.camera != front && h.app.camera != top, "and moves over the transition");
+        for _ in 0..12 {
+            h.frame(vec![]);
+        }
+        assert_eq!((h.app.camera, h.app.transition), (top, None), "ending at the scene's camera");
+
+        h.app.go_to_scene(1);
+        h.frame(vec![]);
+        h.drag(PointerButton::Middle, h.centre(), h.centre() + vec2(30.0, 0.0));
+        assert_eq!(h.app.transition, None, "navigating stops a transition");
+        h.app.go_to_scene(1);
+        h.frame(vec![]);
+        h.app.run(Action::Previous);
+        let back = h.app.camera;
+        h.frame(vec![]);
+        assert_eq!((h.app.transition, h.app.camera), (None, back), "so does Previous");
+        assert_eq!(h.app.placements.len(), 1);
+
+        h.app.scene_command("Move Scene Up");
+        assert_eq!((names(&h), h.app.scene), (vec!["Scene 2".to_owned(), "Scene 1".to_owned()], Some(0)));
+        h.app.camera.set_view(StandardView::Right);
+        h.app.set_tag_visible(1, true);
+        h.app.scene_command("Update Scene");
+        assert_eq!(h.app.model.scenes[0], Scene { name: "Scene 2".into(), camera: h.app.camera, hidden: vec![], section: None });
+        h.app.scene_command("Delete Scene");
+        assert_eq!((names(&h), h.app.scene), (vec!["Scene 1".to_owned()], None));
+    }
+
+    // SCN-006, SCN-007, SCN-008
+    #[test]
+    fn scn_006_scn_007_scn_008_a_section_plane_placed_on_a_face_cuts_the_view() {
+        let mut h = Harness::new();
+        boxed_scene(&mut h);
+        assert_eq!(find("Section Plane").3, Some(Action::Tool(Tool::SectionPlane)));
+        h.app.run(Action::Tool(Tool::SectionPlane));
+        assert_eq!(h.app.hint(), "Place section plane on a face.");
+        h.clicks(DVec3::new(0.0, 0.0, 4000.0), 1);
+        assert!(h.app.work.sections.is_empty(), "nothing is placed off the model");
+        h.clicks(DVec3::new(500.0, 0.0, 500.0), 1);
+        let s = h.app.work.sections[0];
+        assert!(s.origin.y.abs() < 1e-6 && s.normal.distance(DVec3::Y) < 1e-9, "on the front face, facing into it: {s:?}");
+        assert_eq!((h.app.model.active_section.clone(), h.app.steps.names().0), (Some((vec![], s.id)), Some("Section Plane")));
+        assert!(h.app.cut.is_empty(), "lying on the face it cuts nothing");
+
+        // Its outline picks it.
+        h.app.run(Action::Tool(Tool::Select));
+        h.clicks(DVec3::new(500.0, 0.0, 1100.0), 1);
+        assert_eq!(h.app.selection, Selection::from([Entity::Section(0)]));
+        assert_eq!(h.app.entity_info(), "Section Plane");
+        h.app.work.transform(&Items { sections: vec![0], ..Default::default() }, &[DAffine3::from_translation(DVec3::new(0.0, 400.0, 0.0))], false, false).unwrap();
+        h.app.commit("Move");
+        let length: f64 = h.app.cut.iter().map(|[a, b]| a.distance(*b)).sum();
+        assert!(h.app.cut.iter().flatten().all(|p| (p.y - 400.0).abs() < 1e-6) && (length - 4000.0).abs() < 1e-6, "cut edges: {length}");
+
+        h.app.activate(0);
+        assert_eq!((h.app.model.active_section.clone(), h.app.cut.len()), (None, 0));
+        h.app.activate(0);
+        assert_eq!(h.app.model.active_section, Some((vec![], s.id)));
+        h.app.reverse(0);
+        assert_eq!((h.app.work.sections[0].normal, h.app.steps.names().0), (-DVec3::Y, Some("Reverse")));
+        assert_eq!(h.app.selection, Selection::from([Entity::Section(0)]));
+        h.key(Key::Delete, Modifiers::NONE);
+        assert!(h.app.work.sections.is_empty() && h.app.cut.is_empty(), "Delete erases it");
+        h.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!(h.app.work.sections[0].normal, -DVec3::Y, "undo brings it back");
+        assert!(!h.app.cut.is_empty(), "still the active one");
+    }
+
+    // SCN-009
+    #[test]
+    fn scn_009_the_view_tags_and_scenes_open_as_saved() {
+        let dir = temp_dir("scenes");
+        let mut h = Harness::new();
+        grouped(&mut h, true);
+        let name = h.app.model.new_tag_name("Tag");
+        h.app.model.tags.push(Tag { name, visible: false });
+        h.app.scene_command("Add Scene");
+        h.app.camera.set_view(StandardView::Front);
+        let (camera, model) = (h.app.camera, h.app.model.clone());
+        h.app.picked = Some(dir.join("scenes.sketchy"));
+        h.key(Key::S, Modifiers::COMMAND);
+        settle(&mut h);
+        h.key(Key::N, Modifiers::COMMAND);
+        assert_ne!(h.app.camera, camera);
+        h.app.picked = Some(dir.join("scenes.sketchy"));
+        h.key(Key::O, Modifiers::COMMAND);
+        settle(&mut h);
+        assert_eq!((h.app.camera, &h.app.model), (camera, &model));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

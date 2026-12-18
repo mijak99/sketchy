@@ -141,9 +141,9 @@ Hovering an edge or point for a moment makes it the reference for parallel, perp
 
 ## Tags, scenes and sections
 
-- Tags apply to groups and components. The Tags panel toggles each one's visibility; Untagged always exists.
-- A scene stores the camera, tag visibility and active section planes. The Scenes panel adds, updates and orders scenes.
-- A section plane placed on a face cuts the model in the viewport. Its context menu activates it, reverses it, and exports the cut as DXF.
+- Tags apply to groups and components. The Tags panel lists Untagged first, then each tag with a visibility checkbox and its name, which can be edited, and an Add Tag button. Untagged always exists and is always shown. Entity Info sets the selected group's or component's tag. A hidden tag's groups and components are neither drawn, picked nor snapped to.
+- A scene stores the camera, tag visibility and the active section plane. The Scenes panel adds, updates, deletes and orders scenes (+, -, Update, Up, Down). Scene tabs above the viewport go to a scene, its camera moving there over 2 seconds.
+- A section plane placed on a face with the Section Plane tool cuts the model in the viewport, its arrows pointing into the face, at the part left drawn; the cut shows as thick black lines. It draws as an orange rectangle around the model with arrows when active, grey when not. Its context menu activates it, reverses it, and exports the cut as DXF.
 
 ## Context menu
 

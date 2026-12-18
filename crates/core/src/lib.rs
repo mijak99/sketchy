@@ -7,6 +7,7 @@ pub mod inference;
 pub mod mesh;
 pub mod model;
 pub mod pushpull;
+pub mod section;
 pub mod select;
 pub mod shapes;
 pub mod transform;

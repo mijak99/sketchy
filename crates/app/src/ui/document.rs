@@ -151,8 +151,11 @@ impl App {
             ..App::default()
         };
         self.load();
-        if opened {
-            self.run(Action::ZoomExtents);
+        // A document opens at the view it was saved with; one without, at its extents (SCN-009).
+        match self.model.camera.take() {
+            Some(camera) => self.camera = camera,
+            None if opened => self.run(Action::ZoomExtents),
+            None => {}
         }
     }
 
@@ -209,7 +212,10 @@ impl App {
     /// Writes the document to `path`, or for an autosave its recovery copy, on another thread (FILE-006, FILE-007).
     fn start_save(&mut self, path: PathBuf, autosave: bool) {
         self.wait();
+        // The file keeps the view it was saved with (SCN-009); the document holds only the model.
+        self.model.camera = Some(self.camera);
         let bytes = file::encode(&self.model);
+        self.model.camera = None;
         let to = if autosave { file::recovery(&path) } else { path.clone() };
         let thread = thread::spawn(move || file::write(&to, &bytes));
         self.job = Some(Job::Save { thread, path, edits: self.edits, autosave });

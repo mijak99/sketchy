@@ -2,6 +2,7 @@
 
 use glam::dcamera::rh::{proj::directx, view::look_to_mat4};
 use glam::{DMat4, DQuat, DVec2, DVec3, DVec4};
+use serde::{Deserialize, Serialize};
 use std::f64::consts::FRAC_PI_2;
 
 /// The Iso view looks from the front-right corner, above.
@@ -71,7 +72,7 @@ fn gravity_up(forward: DVec3) -> DVec3 {
 /// Model coordinates in mm. The vertical field of view also sets the parallel
 /// projection's view height at the target, so switching projection keeps the
 /// target's size on screen.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Camera {
     pub eye: DVec3,
     pub target: DVec3,
@@ -236,6 +237,22 @@ impl Camera {
         let (f, up) = view.axes();
         self.eye = self.target - f * self.distance();
         self.up = up;
+    }
+
+    /// The camera `t` of the way (0 to 1) from this one to `to`, as a scene transition moves it
+    /// (SCN-005): eye, target, up and field of view in between, the projection switching at the end.
+    pub fn lerp(&self, to: &Camera, t: f64) -> Camera {
+        if t <= 0.0 {
+            return *self;
+        }
+        if t >= 1.0 {
+            return *to;
+        }
+        let (eye, target) = (self.eye.lerp(to.eye, t), self.target.lerp(to.target, t));
+        let f = (target - eye).normalize_or(to.forward());
+        let up = self.up.lerp(to.up, t);
+        let up = (up - f * up.dot(f)).try_normalize().unwrap_or(to.up);
+        Camera { eye, target, up, fov_deg: self.fov_deg + (to.fov_deg - self.fov_deg) * t, perspective: self.perspective }
     }
 
     pub fn set_fov(&mut self, deg: f64) {

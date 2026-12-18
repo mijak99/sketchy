@@ -17,6 +17,8 @@ pub struct Items {
     pub edges: Vec<EdgeId>,
     pub faces: Vec<FaceId>,
     pub instances: Vec<usize>,
+    /// Section planes of the definition holding the mesh, moved but never copied (SCN-008).
+    pub sections: Vec<usize>,
 }
 
 /// A transform refused because a face would bend out of its plane (XFORM-003).
@@ -245,12 +247,17 @@ impl Definition {
     pub fn transform(&mut self, items: &Items, ts: &[DAffine3], copy: bool, fold: bool) -> Result<bool, Bent> {
         let geometry = !(items.vertices.is_empty() && items.edges.is_empty() && items.faces.is_empty());
         let changed = geometry && self.mesh.transform(items, ts, copy, fold)?;
-        if items.instances.is_empty() || ts.iter().all(|t| t.abs_diff_eq(DAffine3::IDENTITY, 1e-12)) {
+        if items.instances.is_empty() && (copy || items.sections.is_empty()) || ts.iter().all(|t| t.abs_diff_eq(DAffine3::IDENTITY, 1e-12)) {
             return Ok(changed);
+        }
+        if !copy {
+            for &i in &items.sections {
+                self.sections[i] = self.sections[i].mapped(&ts[0]);
+            }
         }
         if copy {
             for t in ts {
-                let copies: Vec<Instance> = items.instances.iter().map(|&i| Instance { def: self.instances[i].def, transform: *t * self.instances[i].transform }).collect();
+                let copies: Vec<Instance> = items.instances.iter().map(|&i| Instance { transform: *t * self.instances[i].transform, ..self.instances[i].clone() }).collect();
                 self.instances.extend(copies);
             }
         } else {

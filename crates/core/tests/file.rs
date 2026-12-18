@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use glam::{DAffine3, DVec3, dvec3};
 use sketchy_core::file::{self, MAGIC, VERSION, decode, encode, read, recovery};
 use sketchy_core::mesh::{Curve, EdgeId, FaceId};
-use sketchy_core::model::{Instance, Model, ROOT};
+use sketchy_core::camera::Camera;
+use sketchy_core::model::{Instance, Model, ROOT, Scene, Tag};
+use sketchy_core::section::SectionPlane;
 use sketchy_core::transform::Items;
 
 /// A box with a hidden and a softened edge and a cylinder's circle on top, made into a component
@@ -26,7 +28,7 @@ fn model() -> Model {
     let k = model.make(ROOT, &items, "Box#1".into(), false);
     let d = model.defs[ROOT].instances[k].def;
     let turned = DAffine3::from_translation(dvec3(3500.0, 0.1, -2.5)) * DAffine3::from_rotation_z(0.3) * DAffine3::from_scale(dvec3(1.5, 1.0, 0.7));
-    model.defs[ROOT].instances.push(Instance { def: d, transform: turned });
+    model.defs[ROOT].instances.push(Instance { def: d, transform: turned, tag: 0 });
     let leg = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0), (0.0, 0.0)];
     model.defs[d].mesh.add_polyline(&leg.map(|(x, y)| dvec3(x, y, -300.0)), None);
     let leg_items = Items { faces: vec![FaceId(model.defs[d].mesh.faces().len() - 1)], ..Default::default() };
@@ -59,18 +61,36 @@ fn file_005_round_trip_preserves_the_model_exactly() {
     assert_eq!(decode(&encode(&Model::default())).unwrap(), Model::default());
 }
 
+// FILE-005, SCN-009
+#[test]
+fn scn_009_tags_scenes_section_planes_and_the_camera_are_saved() {
+    let mut model = model();
+    model.tags.push(Tag { name: "Walls".into(), visible: false });
+    model.defs[ROOT].instances[1].tag = 1;
+    let id = model.new_id();
+    model.defs[1].sections.push(SectionPlane { id, origin: dvec3(10.0, 0.5, -3.0), normal: DVec3::NEG_Y });
+    model.active_section = Some((vec![0], id));
+    let mut camera = Camera::default();
+    camera.orbit(0.4, 0.2, true);
+    model.scenes.push(Scene { name: "Scene 1".into(), camera, hidden: vec![1], section: Some((vec![0], id)) });
+    model.camera = Some(camera);
+    let back = decode(&encode(&model)).unwrap();
+    assert_eq!(back, model);
+    assert_eq!(encode(&back), encode(&model));
+}
+
 // FILE-004
 #[test]
 fn file_004_header_and_versions() {
     let bytes = encode(&model());
     assert_eq!(&bytes[..8], b"SKETCHY\0");
-    assert_eq!(bytes[8..12], 1u32.to_le_bytes());
-    assert_eq!((MAGIC, VERSION), (b"SKETCHY\0", 1));
+    assert_eq!(bytes[8..12], 2u32.to_le_bytes());
+    assert_eq!((MAGIC, VERSION), (b"SKETCHY\0", 2));
 
     let mut newer = bytes.clone();
     newer[8..12].copy_from_slice(&(VERSION + 1).to_le_bytes());
     let e = decode(&newer).unwrap_err();
-    assert!(e.contains("version 2") && e.contains("up to version 1") && e.contains("newer sketchy"), "{e}");
+    assert!(e.contains("version 3") && e.contains("up to version 2") && e.contains("newer sketchy"), "{e}");
 
     assert_eq!(decode(b"PK\x03\x04 a zip file").unwrap_err(), "not a sketchy document");
     assert!(decode(&bytes[..10]).unwrap_err().starts_with("damaged"));
@@ -87,24 +107,33 @@ fn file_004_header_and_versions() {
 #[test]
 fn file_004_references_that_lead_nowhere_are_refused() {
     let mut missing = model();
-    missing.defs[ROOT].instances.push(Instance { def: 99, transform: DAffine3::IDENTITY });
+    missing.defs[ROOT].instances.push(Instance { def: 99, transform: DAffine3::IDENTITY, tag: 0 });
     assert!(decode(&encode(&missing)).unwrap_err().contains("definition 99"));
 
     let mut cycle = model();
-    cycle.defs[2].instances.push(Instance { def: 1, transform: DAffine3::IDENTITY });
+    cycle.defs[2].instances.push(Instance { def: 1, transform: DAffine3::IDENTITY, tag: 0 });
     assert!(decode(&encode(&cycle)).unwrap_err().contains("inside itself"));
 
-    // A mesh whose edge ends at a vertex that is not there, written through mirrors of the model's types.
+    let mut untagged = model();
+    untagged.defs[ROOT].instances[0].tag = 7;
+    assert!(decode(&encode(&untagged)).unwrap_err().contains("tag that is not there"));
+    let mut scene = model();
+    scene.scenes.push(Scene { name: "Scene 1".into(), camera: Camera::default(), hidden: vec![3], section: None });
+    assert!(decode(&encode(&scene)).unwrap_err().contains("hides a tag"));
+
+    // A mesh whose edge ends at a vertex that is not there, written through mirrors of format version 1's types.
     let doc = |end: usize| {
         let v = |x: f64, e: Vec<usize>| V { pos: [x, 0.0, 0.0], edges: e };
         let edge = E { ends: [0, end], faces: vec![], hidden: false, soft: false, curve: None };
         let mesh = M { vertices: vec![v(0.0, vec![0]), v(1000.0, vec![0])], edges: vec![edge], faces: vec![], curves: vec![] };
         let def = D { name: "Model".into(), group: false, mesh, instances: vec![], version: 0 };
-        let mut bytes = [MAGIC.as_slice(), &VERSION.to_le_bytes()].concat();
+        let mut bytes = [MAGIC.as_slice(), &1u32.to_le_bytes()].concat();
         bytes.extend(postcard::to_allocvec(&Doc { defs: vec![def], versions: 0 }).unwrap());
         decode(&bytes)
     };
-    assert_eq!(doc(1).unwrap().defs[ROOT].mesh.edges().len(), 1, "the mirrors match the model");
+    assert_eq!(doc(1).unwrap().defs[ROOT].mesh.edges().len(), 1, "the mirrors match format version 1");
+    let v1 = doc(1).unwrap();
+    assert!(v1.tags.len() == 1 && v1.scenes.is_empty() && v1.camera.is_none(), "a version 1 file opens with Untagged only");
     assert_eq!(doc(5).unwrap_err(), "damaged: definition 0's mesh refers to an element that is not there");
 }
 

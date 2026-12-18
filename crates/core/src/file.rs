@@ -7,12 +7,16 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use glam::DAffine3;
+use serde::Deserialize;
+
 use crate::mesh::Mesh;
-use crate::model::Model;
+use crate::model::{DefId, Definition, Instance, Model, UNTAGGED};
 
 pub const MAGIC: &[u8; 8] = b"SKETCHY\0";
-/// The format version this build writes, and the newest it reads (FILE-004).
-pub const VERSION: u32 = 1;
+/// The format version this build writes, and the newest it reads (FILE-004). Version 1 files,
+/// from before tags, scenes, section planes and the saved camera, are read too (SCN-009).
+pub const VERSION: u32 = 2;
 pub const EXTENSION: &str = "sketchy";
 
 /// The file's bytes for `model` (FILE-004).
@@ -25,14 +29,15 @@ pub fn encode(model: &Model) -> Vec<u8> {
 pub fn decode(bytes: &[u8]) -> Result<Model, String> {
     let rest = bytes.strip_prefix(MAGIC.as_slice()).ok_or("not a sketchy document")?;
     let (version, body) = rest.split_first_chunk::<4>().ok_or("damaged: it ends in its header")?;
-    match u32::from_le_bytes(*version) {
-        VERSION => {}
+    let taken = match u32::from_le_bytes(*version) {
+        VERSION => postcard::take_from_bytes::<Model>(body),
+        1 => postcard::take_from_bytes::<ModelV1>(body).map(|(m, rest)| (m.into(), rest)),
         v if v > VERSION => {
             return Err(format!("saved in format version {v} by a newer sketchy; this one reads up to version {VERSION}, so open it with a newer sketchy"));
         }
         v => return Err(format!("damaged: unknown format version {v}")),
-    }
-    let (model, rest): (Model, _) = postcard::take_from_bytes(body).map_err(|e| format!("damaged: {e}"))?;
+    };
+    let (model, rest) = taken.map_err(|e| format!("damaged: {e}"))?;
     if !rest.is_empty() {
         return Err("damaged: it has bytes after the document".into());
     }
@@ -46,8 +51,18 @@ fn check(model: &Model) -> Result<(), String> {
     if n == 0 {
         return Err("it has no top level".into());
     }
+    let tags = model.tags.len();
+    if tags == 0 {
+        return Err("it has no Untagged tag".into());
+    }
+    if model.scenes.iter().flat_map(|s| &s.hidden).any(|&t| t >= tags) {
+        return Err("a scene hides a tag that is not there".into());
+    }
     let mut parents = vec![0usize; n];
     for (d, def) in model.defs.iter().enumerate() {
+        if def.instances.iter().any(|i| i.tag >= tags) {
+            return Err(format!("definition {d} places an instance on a tag that is not there"));
+        }
         for i in &def.instances {
             *parents.get_mut(i.def).ok_or(format!("definition {d} places definition {} that is not there", i.def))? += 1;
         }
@@ -74,6 +89,38 @@ fn check_mesh(m: &Mesh) -> Result<(), String> {
         || m.edges().iter().any(|x| x.ends.iter().any(|i| i.0 >= v) || x.faces.iter().any(|i| i.0 >= f) || x.curve.is_some_and(|i| i.0 >= c))
         || m.faces().iter().any(|x| x.outer.is_empty() || x.outer.iter().chain(x.holes.iter().flatten()).any(|h| h.edge.0 >= e || h.from.0 >= v));
     if bad { Err("refers to an element that is not there".into()) } else { Ok(()) }
+}
+
+/// The model as format version 1 wrote it.
+#[derive(Deserialize)]
+struct ModelV1 {
+    defs: Vec<DefinitionV1>,
+    versions: u64,
+}
+
+#[derive(Deserialize)]
+struct DefinitionV1 {
+    name: String,
+    group: bool,
+    mesh: Mesh,
+    instances: Vec<InstanceV1>,
+    version: u64,
+}
+
+#[derive(Deserialize)]
+struct InstanceV1 {
+    def: DefId,
+    transform: DAffine3,
+}
+
+impl From<ModelV1> for Model {
+    fn from(m: ModelV1) -> Model {
+        let defs = m.defs.into_iter().map(|d| {
+            let instances = d.instances.into_iter().map(|i| Instance { def: i.def, transform: i.transform, tag: UNTAGGED }).collect();
+            Definition { name: d.name, group: d.group, mesh: d.mesh, instances, sections: Vec::new(), version: d.version }
+        });
+        Model { defs: defs.collect(), versions: m.versions, ..Model::default() }
+    }
 }
 
 /// Writes `bytes` to `path` atomically: to a temporary file beside it, flushed to disk, then

@@ -6,7 +6,7 @@ code: FILE
 
 Purpose: the user keeps a document in a file, saves it without risking the previous copy, and gets back the work a crash would have lost ([modeler-ux.md](../design/modeler-ux.md), Documents).
 
-A document is the model: every component definition with its name, group flag and mesh (vertices, edges with their hidden and soft flags and curve records, faces with their loops), and the instances each places with their transforms. Its file is a sketchy document, `<name>.sketchy`.
+A document is the model: every component definition with its name, group flag and mesh (vertices, edges with their hidden and soft flags and curve records, faces with their loops), the instances each places with their transforms and tags, and the section planes placed in it; the tags, the scenes and the active section plane ([tags-scenes-sections.md](tags-scenes-sections.md)). Its file is a sketchy document, `<name>.sketchy`, which also keeps the camera it was saved with.
 
 ## Requirements
 
@@ -29,11 +29,11 @@ New, Open... and Exit, and closing the window, SHALL ask `Save changes to "<name
 
 ### FILE-004: Format
 Status: approved
-A document file SHALL start with the 8 bytes `SKETCHY\0` and the format version as a 4-byte little-endian integer, followed by the document ([ADR 0005](../adr/0005-postcard-document-format.md)). Opening a file without that header, of a format version newer than this build reads, or whose document is truncated, has bytes after it, or refers to definitions, vertices, edges, faces or curves that are not there, or places a definition inside itself, SHALL fail with a message naming the file and the reason; a newer version's message SHALL name both versions and ask for a newer sketchy. A file that fails to open SHALL leave the current document open and unchanged.
+A document file SHALL start with the 8 bytes `SKETCHY\0` and the format version as a 4-byte little-endian integer, followed by the document ([ADR 0005](../adr/0005-postcard-document-format.md)). Opening a file without that header, of a format version newer than this build reads, or whose document is truncated, has bytes after it, or refers to definitions, vertices, edges, faces, curves or tags that are not there, or places a definition inside itself, SHALL fail with a message naming the file and the reason; a newer version's message SHALL name both versions and ask for a newer sketchy. A file that fails to open SHALL leave the current document open and unchanged.
 
 ### FILE-005: Round trip
 Status: approved
-Opening a saved document SHALL give a model equal to the one saved: the same definitions in the same order with their names, group flags and meshes, the same edges with their hidden and soft flags and curve records, the same faces and loops, and the same instances with their transforms, bit for bit.
+Opening a saved document SHALL give a model equal to the one saved: the same definitions in the same order with their names, group flags and meshes, the same edges with their hidden and soft flags and curve records, the same faces and loops, the same instances with their transforms and tags, and the same section planes, tags, scenes and active section plane, bit for bit.
 
 ### FILE-006: Atomic save
 Status: approved

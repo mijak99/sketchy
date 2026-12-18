@@ -7,7 +7,9 @@ use std::collections::HashSet;
 use glam::DAffine3;
 use serde::{Deserialize, Serialize};
 
+use crate::camera::Camera;
 use crate::mesh::{EdgeId, FaceId, Mesh};
+use crate::section::SectionPlane;
 use crate::transform::Items;
 
 /// Indexes `Model::defs`. Definitions are never removed, so ids stay valid through undo.
@@ -21,6 +23,30 @@ pub struct Instance {
     pub def: DefId,
     /// From the definition's coordinates to its parent's.
     pub transform: DAffine3,
+    /// Its index in `Model::tags`; 0 is Untagged (SCN-003).
+    pub tag: usize,
+}
+
+/// The tag every instance has until given another; it is always shown (SCN-001).
+pub const UNTAGGED: usize = 0;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tag {
+    pub name: String,
+    pub visible: bool,
+}
+
+/// A section plane named by the path of the placement drawing it and its id: copies of a
+/// definition share their planes' ids, and the path tells them apart (SCN-008).
+pub type SectionRef = (Vec<usize>, u64);
+
+/// A saved view: the camera, the tags hidden and the active section plane (SCN-004).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Scene {
+    pub name: String,
+    pub camera: Camera,
+    pub hidden: Vec<usize>,
+    pub section: Option<SectionRef>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -29,6 +55,8 @@ pub struct Definition {
     pub group: bool,
     pub mesh: Mesh,
     pub instances: Vec<Instance>,
+    /// Section planes placed in it (SCN-006).
+    pub sections: Vec<SectionPlane>,
     /// Changes whenever `mesh` does, so its index and GPU buffers know to rebuild.
     pub version: u64,
 }
@@ -39,8 +67,9 @@ impl Definition {
         if *t == DAffine3::IDENTITY {
             return self.clone();
         }
-        let instances = self.instances.iter().map(|i| Instance { def: i.def, transform: *t * i.transform }).collect();
-        Definition { name: self.name.clone(), group: self.group, mesh: self.mesh.mapped(t), instances, version: self.version }
+        let instances = self.instances.iter().map(|i| Instance { transform: *t * i.transform, ..i.clone() }).collect();
+        let sections = self.sections.iter().map(|s| s.mapped(t)).collect();
+        Definition { name: self.name.clone(), group: self.group, mesh: self.mesh.mapped(t), instances, sections, version: self.version }
     }
 }
 
@@ -59,13 +88,27 @@ pub struct Placement {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Model {
     pub defs: Vec<Definition>,
-    /// The last version handed out.
-    versions: u64,
+    /// The last version or id handed out.
+    pub(crate) versions: u64,
+    /// Untagged first (SCN-001).
+    pub tags: Vec<Tag>,
+    pub scenes: Vec<Scene>,
+    /// The section plane cutting the view (SCN-007).
+    pub active_section: Option<SectionRef>,
+    /// The view when the document was saved; `None` in a format version 1 file (SCN-009).
+    pub camera: Option<Camera>,
 }
 
 impl Default for Model {
     fn default() -> Self {
-        Self { defs: vec![Definition { name: "Model".into(), ..Default::default() }], versions: 0 }
+        Self {
+            defs: vec![Definition { name: "Model".into(), ..Default::default() }],
+            versions: 0,
+            tags: vec![Tag { name: "Untagged".into(), visible: true }],
+            scenes: Vec::new(),
+            active_section: None,
+            camera: None,
+        }
     }
 }
 
@@ -74,6 +117,12 @@ impl Model {
     pub fn touch(&mut self, d: DefId) {
         self.versions += 1;
         self.defs[d].version = self.versions;
+    }
+
+    /// A number no section plane in the model has (SCN-006).
+    pub fn new_id(&mut self) -> u64 {
+        self.versions += 1;
+        self.versions
     }
 
     pub fn snapshot(&self, ids: &[DefId]) -> Snapshot {
@@ -87,17 +136,47 @@ impl Model {
 
     /// Every definition drawn, from the top level down, parents before their children.
     pub fn placements(&self) -> Vec<Placement> {
+        self.placed(|_, _| true)
+    }
+
+    /// The definitions drawn with the tags shown: an instance on a hidden tag, and all it holds,
+    /// is left out unless it holds the edit context at `open` (SCN-002).
+    pub fn visible(&self, open: &[usize]) -> Vec<Placement> {
+        self.placed(|path, inst| self.tags[inst.tag].visible || open.starts_with(path))
+    }
+
+    fn placed(&self, keep: impl Fn(&[usize], &Instance) -> bool) -> Vec<Placement> {
         let mut out = vec![Placement { def: ROOT, path: Vec::new(), transform: DAffine3::IDENTITY }];
         let mut i = 0;
         while i < out.len() {
             let p = out[i].clone();
             for (k, inst) in self.defs[p.def].instances.iter().enumerate() {
-                let path = p.path.iter().copied().chain([k]).collect();
-                out.push(Placement { def: inst.def, path, transform: p.transform * inst.transform });
+                let path: Vec<usize> = p.path.iter().copied().chain([k]).collect();
+                if keep(&path, inst) {
+                    out.push(Placement { def: inst.def, path, transform: p.transform * inst.transform });
+                }
             }
             i += 1;
         }
         out
+    }
+
+    /// The active section plane in model coordinates (SCN-007): at its path, cutting nothing when
+    /// `placements` leave it out as hidden, or, once an edit has moved the instances on the way,
+    /// wherever `placements` draw a plane with its id.
+    pub fn active_plane(&self, placements: &[Placement]) -> Option<SectionPlane> {
+        let (path, id) = self.active_section.as_ref()?;
+        let find = |d: DefId, t: &DAffine3| self.defs[d].sections.iter().find(|s| s.id == *id).map(|s| s.mapped(t));
+        match self.at(path).and_then(|(d, t)| find(d, &t)) {
+            Some(s) => placements.iter().any(|p| p.path == *path).then_some(s),
+            None => placements.iter().find_map(|p| find(p.def, &p.transform)),
+        }
+    }
+
+    /// The first of `base`, `base1`, `base2`... that no tag is named (SCN-001).
+    pub fn new_tag_name(&self, base: &str) -> String {
+        let taken = |n: &String| self.tags.iter().any(|t| t.name == *n);
+        std::iter::once(base.to_owned()).chain((1..).map(|n| format!("{base}{n}"))).find(|n| !taken(n)).expect("names run out")
     }
 
     /// The definition `path` leads to and its transform to model coordinates; `None` when the
@@ -144,11 +223,11 @@ impl Model {
         moved.sort_unstable();
         moved.dedup();
         let instances = moved.iter().rev().map(|&i| self.defs[parent].instances.remove(i)).collect::<Vec<_>>().into_iter().rev().collect();
-        self.defs.push(Definition { name, group, mesh, instances, version: 0 });
+        self.defs.push(Definition { name, group, mesh, instances, sections: Vec::new(), version: 0 });
         let d = self.defs.len() - 1;
         self.touch(d);
         self.touch(parent);
-        self.defs[parent].instances.push(Instance { def: d, transform: DAffine3::IDENTITY });
+        self.defs[parent].instances.push(Instance { def: d, transform: DAffine3::IDENTITY, tag: UNTAGGED });
         self.defs[parent].instances.len() - 1
     }
 
@@ -168,9 +247,11 @@ impl Model {
         let inst = self.defs[parent].instances.remove(i);
         let def = &self.defs[inst.def];
         let mesh = def.mesh.mapped(&inst.transform);
-        let kids: Vec<Instance> = def.instances.iter().map(|k| Instance { def: k.def, transform: inst.transform * k.transform }).collect();
+        let kids: Vec<Instance> = def.instances.iter().map(|k| Instance { transform: inst.transform * k.transform, ..k.clone() }).collect();
+        let sections: Vec<SectionPlane> = def.sections.iter().map(|s| s.mapped(&inst.transform)).collect();
         self.defs[parent].mesh.merge(&mesh);
         self.defs[parent].instances.extend(kids);
+        self.defs[parent].sections.extend(sections);
         self.touch(parent);
     }
 }

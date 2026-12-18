@@ -10,6 +10,14 @@ struct Uniforms {
     up: vec4<f32>,
     // x: eye height above the ground; y: 1 in perspective, 0 in parallel.
     eye: vec4<f32>,
+    // The active section plane: a point rel from the eye is cut away when dot(xyz, rel) + w < 0.
+    clip: vec4<f32>,
+}
+
+// Whether the active section plane cuts away a point relative to the eye; points within
+// 0.05 mm of the plane, such as the face it was placed on, stay.
+fn cut(rel: vec3<f32>) -> bool {
+    return dot(u.clip.xyz, rel) + u.clip.w < -0.05;
 }
 
 // One drawing of a mesh: the columns of its transform's matrix, where its origin lies relative
@@ -107,6 +115,9 @@ fn face_vs(@location(0) p: vec3<f32>, @location(1) normal: vec3<f32>, i: Instanc
 // Selected faces, drawn over the model, show a stipple of blue dots.
 @fragment
 fn selected_face_fs(in: FaceOut) -> @location(0) vec4<f32> {
+    if cut(in.rel) {
+        discard;
+    }
     let px = vec2<u32>(in.pos.xy);
     if px.x % 3u != 0u || px.y % 3u != 0u {
         discard;
@@ -116,6 +127,9 @@ fn selected_face_fs(in: FaceOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn face_fs(in: FaceOut) -> @location(0) vec4<f32> {
+    if cut(in.rel) {
+        discard;
+    }
     // Front faces are light, back faces blue-grey, so reversed faces stand out.
     var to_eye = -in.rel;
     if u.eye.y < 0.5 {
@@ -136,14 +150,19 @@ struct EdgeOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) color: vec3<f32>,
     @location(1) fade: f32,
+    @location(2) rel: vec3<f32>,
 }
 
 @vertex
 fn edge_vs(@location(0) p: vec3<f32>, @location(1) color: vec3<f32>, i: Instance) -> EdgeOut {
-    return EdgeOut(u.view_proj * vec4<f32>(place(i, p), 1.0), color, i.fade);
+    let rel = place(i, p);
+    return EdgeOut(u.view_proj * vec4<f32>(rel, 1.0), color, i.fade, rel);
 }
 
 @fragment
 fn edge_fs(in: EdgeOut) -> @location(0) vec4<f32> {
+    if cut(in.rel) {
+        discard;
+    }
     return vec4<f32>(faded(linear(in.color), in.fade), 1.0);
 }

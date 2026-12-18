@@ -7,6 +7,7 @@ use glam::{DAffine3, DVec3};
 use sketchy_core::camera::Camera;
 use sketchy_core::mesh::{EdgeId, FaceId, Mesh};
 use sketchy_core::model::{DefId, Model, Placement};
+use sketchy_core::section::SectionPlane;
 use sketchy_core::select::{Entity, Selection};
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -62,6 +63,21 @@ pub struct Frame<'a> {
     pub document: u64,
     /// Entities of the definition being edited.
     pub selection: &'a Selection,
+    /// The active section plane, in model coordinates (SCN-007).
+    pub section: Option<SectionPlane>,
+}
+
+/// The shader's clipping plane for a camera at `eye`: a normal and an offset such that a point
+/// `rel` from the eye is drawn when `normal . rel + offset` is not negative (SCN-007). With no
+/// section plane everything is drawn.
+fn clip_plane(section: Option<&SectionPlane>, eye: DVec3) -> [f32; 4] {
+    match section {
+        Some(s) => {
+            let n = s.normal.as_vec3();
+            [n.x, n.y, n.z, s.side(eye) as f32]
+        }
+        None => [0.0, 0.0, 0.0, 1.0],
+    }
 }
 
 /// Floats per vertex: position, then a face's normal or an edge's colour.
@@ -174,7 +190,7 @@ impl Renderer {
         });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 4 * (16 + 5 * 4),
+            size: 4 * (16 + 6 * 4),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -274,7 +290,7 @@ impl Renderer {
         }
     }
 
-    fn write_uniforms(&self, queue: &wgpu::Queue, camera: &Camera, aspect: f64) {
+    fn write_uniforms(&self, queue: &wgpu::Queue, camera: &Camera, aspect: f64, section: Option<&SectionPlane>) {
         let f = camera.forward();
         let half_h = if camera.perspective {
             (camera.fov_deg.to_radians() / 2.0).tan()
@@ -292,6 +308,7 @@ impl Renderer {
         u.extend([up.x as f32, up.y as f32, up.z as f32, 0.0]);
         let persp = if camera.perspective { 1.0 } else { 0.0 };
         u.extend([camera.eye.z as f32, persp, 0.0, 0.0]);
+        u.extend(clip_plane(section, camera.eye));
         queue.write_buffer(&self.uniforms, 0, &as_bytes(&u));
     }
 
@@ -372,7 +389,7 @@ impl Renderer {
         let own = (data.len() / INSTANCE_FLOATS) as u32;
         data.extend(instance(&active.transform, self.meshes[&active.def].origin, eye, false));
         let (instances, _) = vertex_buffer(device, "instances", &data, INSTANCE_FLOATS).expect("the top level is drawn");
-        self.write_uniforms(queue, frame.camera, aspect);
+        self.write_uniforms(queue, frame.camera, aspect, frame.section.as_ref());
 
         for (id, deltas) in output.textures_delta.set.drain() {
             for delta in &deltas {
@@ -527,6 +544,21 @@ mod tests {
         let i = instance(&DAffine3::from_translation(DVec3::new(10.0, 0.0, 0.0)), DVec3::X, DVec3::new(0.0, 5.0, 0.0), true);
         assert_eq!(i[..9], [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
         assert_eq!(i[9..], [11.0, -5.0, 0.0, 1.0], "the origin placed, relative to the eye, and faded");
+    }
+
+    // SCN-007
+    #[test]
+    fn scn_007_the_clipping_plane_keeps_the_side_the_arrows_point_to() {
+        let s = SectionPlane { id: 1, origin: DVec3::new(0.0, 400.0, 0.0), normal: DVec3::Y };
+        let eye = DVec3::new(100.0, -5000.0, 300.0);
+        let c = clip_plane(Some(&s), eye);
+        let drawn = |p: DVec3| {
+            let rel = (p - eye).as_vec3();
+            c[0] * rel.x + c[1] * rel.y + c[2] * rel.z + c[3] >= 0.0
+        };
+        assert!(drawn(DVec3::new(0.0, 900.0, 0.0)) && drawn(DVec3::new(50.0, 400.0, 7.0)), "kept, and the plane itself");
+        assert!(!drawn(DVec3::new(0.0, 100.0, 0.0)), "cut away");
+        assert_eq!(clip_plane(None, eye), [0.0, 0.0, 0.0, 1.0]);
     }
 
     // NAV-001: each axis runs from the origin both ways in its colour; the shader dots the negative half.

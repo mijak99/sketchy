@@ -32,6 +32,14 @@ The three tools live in the app's `transform` module (`MoveTool`, `RotateTool`, 
 
 After a commit each tool keeps the context's definition from before it, its items and its parameters; a typed value changes a parameter or, after a copy, the copy count, and replays the transform from that mesh, so the result is one undo step. An array is the list of multiples of the copy's transform: `1..=n` for `nx`, `k/n` for `/n`.
 
+## Tags, scenes and section planes
+
+Each instance names its tag (`Instance::tag`, an index into `Model::tags`, Untagged first). The app draws, picks and snaps to `Model::visible(path)`, the placements whose instances are all on shown tags or hold the edit context, so a hidden group drops out of the renderer, picking and the inference engine at once; the Outliner lists `Model::placements`, everything.
+
+A section plane (`section::SectionPlane`) has an id, an origin and a normal pointing at the side kept; it lives in a definition's `sections` like an instance, so the Section Plane tool, Move, Reverse and Erase are ordinary commits on the edit context's definition, and `Entity::Section` selects one. `Model::active_section` names the active plane by the path of the placement drawing it and its id, which survives undo, moves and scenes; copies of a definition share their planes' ids and the path tells them apart, and when an edit has moved the instances on the path `Model::active_plane` falls back to the first plane with that id. The Section Plane tool takes the face under the cursor (`inference::pick_entity`) and the point hit, and places a plane facing into the face. After each model change the app recomputes the cut lines for the active plane (`App::recut`), and the renderer gets the plane as a clipping uniform.
+
+A scene (`model::Scene`) stores a camera, the hidden tag indexes and the active section plane's path and id. Going to a scene sets the tags and the section plane at once and starts a transition, `Camera::lerp` with smoothstep over 2 seconds, advanced each frame; any navigation that records a camera for Previous ends it.
+
 ## Modifier taps
 
 Copy (Ctrl, Option on macOS) and Move's auto-fold (Alt, Command on macOS) toggle on a tap: the modifier pressed and released with no other key pressed in between. `ui::Tap` watches each frame's modifier state and key events, so Ctrl+Z or Ctrl+C never toggles copying; the app applies a tap to the active tool.

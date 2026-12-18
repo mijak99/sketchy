@@ -19,6 +19,8 @@ pub enum Entity {
     Face(FaceId),
     /// An instance in the definition being edited, by its index there (GRP-004).
     Instance(usize),
+    /// A section plane in the definition being edited, by its index there (SCN-008).
+    Section(usize),
 }
 
 pub type Selection = BTreeSet<Entity>;
@@ -61,7 +63,7 @@ pub fn with_neighbours(mesh: &Mesh, e: Entity) -> Vec<Entity> {
             once(e).chain(face.outer.iter().chain(face.holes.iter().flatten()).map(|h| Entity::Edge(h.edge))).collect()
         }
         Entity::Edge(x) => once(e).chain(mesh.edges()[x.0].faces.iter().map(|&f| Entity::Face(f))).collect(),
-        Entity::Instance(_) => vec![e],
+        Entity::Instance(_) | Entity::Section(_) => vec![e],
     }
 }
 
@@ -70,7 +72,7 @@ pub fn connected(mesh: &Mesh, e: Entity) -> Vec<Entity> {
     let start = match e {
         Entity::Edge(x) => mesh.edges()[x.0].ends[0],
         Entity::Face(f) => mesh.faces()[f.0].outer[0].from,
-        Entity::Instance(_) => return vec![e],
+        Entity::Instance(_) | Entity::Section(_) => return vec![e],
     };
     let (mut seen, mut stack, mut edges) = (HashSet::from([start]), vec![start], BTreeSet::new());
     while let Some(v) = stack.pop() {
@@ -105,6 +107,9 @@ pub fn transformed(before: &Definition, after: &Definition, items: &Items, t: &D
     match copy {
         true => out.extend((n - items.instances.len()..n).map(Entity::Instance)),
         false => out.extend(items.instances.iter().map(|&i| Entity::Instance(i))),
+    }
+    if !copy {
+        out.extend(items.sections.iter().map(|&i| Entity::Section(i)));
     }
     out
 }
