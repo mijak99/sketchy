@@ -1,10 +1,10 @@
 ---
 id: TASK-16
 title: Toolbar icons for the Large Tool Set
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-18T08:22:00Z'
-updated_date: '2026-12-18T11:33:00Z'
+updated_date: '2026-12-18T21:56:00Z'
 labels:
   - feat
 dependencies: []
