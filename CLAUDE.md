@@ -6,7 +6,7 @@ Use `flow:deliver` for tickets in `backlog/tasks/` (triage → spec → design �
 
 ## Branching
 
-Commit straight to `main`, one commit per ticket. Push to `origin` (https://github.com/mj1047/sketchy.git).
+Commit straight to `main`, one commit per ticket. Push to `origin` (https://github.com/mijak99/sketchy.git).
 
 <!-- devkit:begin -->
 ## devkit
