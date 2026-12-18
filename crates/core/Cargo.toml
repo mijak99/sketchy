@@ -5,5 +5,7 @@ version.workspace = true
 
 [dependencies]
 earcut = "0.4"
-glam = "0.34"
+glam = { version = "0.34", features = ["serde"] }
+postcard = { version = "1", default-features = false, features = ["use-std"] }
 robust = "1.2"
+serde = { version = "1", features = ["derive"] }

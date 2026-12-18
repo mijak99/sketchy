@@ -1,0 +1,183 @@
+//! The native document file (docs/specs/document-files.md).
+
+use std::f64::consts::TAU;
+use std::fs;
+use std::path::PathBuf;
+
+use glam::{DAffine3, DVec3, dvec3};
+use sketchy_core::file::{self, MAGIC, VERSION, decode, encode, read, recovery};
+use sketchy_core::mesh::{Curve, EdgeId, FaceId};
+use sketchy_core::model::{Instance, Model, ROOT};
+use sketchy_core::transform::Items;
+
+/// A box with a hidden and a softened edge and a cylinder's circle on top, made into a component
+/// placed twice, one turned and scaled, and a group nested inside the component.
+fn model() -> Model {
+    let mut model = Model::default();
+    let m = &mut model.defs[ROOT].mesh;
+    let p = [(0.0, 0.0), (2000.0, 0.0), (2000.0, 1000.0), (0.0, 1000.0), (0.0, 0.0)];
+    m.add_polyline(&p.map(|(x, y)| dvec3(x, y, 0.0)), None);
+    m.push_pull(FaceId(0), 1000.0, false);
+    let circle = Curve { centre: dvec3(1000.0, 500.0, 1000.0), normal: DVec3::Z, start: dvec3(300.0, 0.0, 0.0), sweep: TAU, segments: 24, polygon: false };
+    m.add_polyline(&circle.points(), Some(circle));
+    m.set_hidden(EdgeId(0), true);
+    m.set_soft(EdgeId(1), true);
+    let items = Items { edges: (0..m.edges().len()).map(EdgeId).collect(), faces: (0..m.faces().len()).map(FaceId).collect(), instances: vec![], ..Default::default() };
+    let k = model.make(ROOT, &items, "Box#1".into(), false);
+    let d = model.defs[ROOT].instances[k].def;
+    let turned = DAffine3::from_translation(dvec3(3500.0, 0.1, -2.5)) * DAffine3::from_rotation_z(0.3) * DAffine3::from_scale(dvec3(1.5, 1.0, 0.7));
+    model.defs[ROOT].instances.push(Instance { def: d, transform: turned });
+    let leg = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0), (0.0, 0.0)];
+    model.defs[d].mesh.add_polyline(&leg.map(|(x, y)| dvec3(x, y, -300.0)), None);
+    let leg_items = Items { faces: vec![FaceId(model.defs[d].mesh.faces().len() - 1)], ..Default::default() };
+    model.make(d, &leg_items, "Group".into(), true);
+    model
+}
+
+fn temp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("sketchy-file-test-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    dir.join(name)
+}
+
+// FILE-005
+#[test]
+fn file_005_round_trip_preserves_the_model_exactly() {
+    let model = model();
+    let m = &model.defs[1].mesh;
+    assert!(m.curves().len() == 1 && m.edges().iter().any(|e| e.hidden) && m.edges().iter().any(|e| e.soft) && m.edges().iter().any(|e| e.curve.is_some()));
+    assert!(model.defs.len() == 3 && model.defs[2].group && model.defs[ROOT].instances.len() == 2);
+    let back = decode(&encode(&model)).unwrap();
+    assert_eq!(back, model);
+    // Bit for bit, which PartialEq on f64 alone would not show for -0.0.
+    assert_eq!(encode(&back), encode(&model));
+
+    let path = temp("round-trip.sketchy");
+    file::write(&path, &encode(&model)).unwrap();
+    assert_eq!(read(&path).unwrap(), model);
+    fs::remove_file(path).unwrap();
+    assert_eq!(decode(&encode(&Model::default())).unwrap(), Model::default());
+}
+
+// FILE-004
+#[test]
+fn file_004_header_and_versions() {
+    let bytes = encode(&model());
+    assert_eq!(&bytes[..8], b"SKETCHY\0");
+    assert_eq!(bytes[8..12], 1u32.to_le_bytes());
+    assert_eq!((MAGIC, VERSION), (b"SKETCHY\0", 1));
+
+    let mut newer = bytes.clone();
+    newer[8..12].copy_from_slice(&(VERSION + 1).to_le_bytes());
+    let e = decode(&newer).unwrap_err();
+    assert!(e.contains("version 2") && e.contains("up to version 1") && e.contains("newer sketchy"), "{e}");
+
+    assert_eq!(decode(b"PK\x03\x04 a zip file").unwrap_err(), "not a sketchy document");
+    assert!(decode(&bytes[..10]).unwrap_err().starts_with("damaged"));
+    assert!(decode(&bytes[..bytes.len() - 1]).unwrap_err().starts_with("damaged"), "truncated");
+    let mut longer = bytes.clone();
+    longer.push(0);
+    assert!(decode(&longer).unwrap_err().contains("bytes after"));
+    let mut zero = bytes.clone();
+    zero[8..12].copy_from_slice(&0u32.to_le_bytes());
+    assert!(decode(&zero).unwrap_err().starts_with("damaged"));
+}
+
+// FILE-004
+#[test]
+fn file_004_references_that_lead_nowhere_are_refused() {
+    let mut missing = model();
+    missing.defs[ROOT].instances.push(Instance { def: 99, transform: DAffine3::IDENTITY });
+    assert!(decode(&encode(&missing)).unwrap_err().contains("definition 99"));
+
+    let mut cycle = model();
+    cycle.defs[2].instances.push(Instance { def: 1, transform: DAffine3::IDENTITY });
+    assert!(decode(&encode(&cycle)).unwrap_err().contains("inside itself"));
+
+    // A mesh whose edge ends at a vertex that is not there, written through mirrors of the model's types.
+    let doc = |end: usize| {
+        let v = |x: f64, e: Vec<usize>| V { pos: [x, 0.0, 0.0], edges: e };
+        let edge = E { ends: [0, end], faces: vec![], hidden: false, soft: false, curve: None };
+        let mesh = M { vertices: vec![v(0.0, vec![0]), v(1000.0, vec![0])], edges: vec![edge], faces: vec![], curves: vec![] };
+        let def = D { name: "Model".into(), group: false, mesh, instances: vec![], version: 0 };
+        let mut bytes = [MAGIC.as_slice(), &VERSION.to_le_bytes()].concat();
+        bytes.extend(postcard::to_allocvec(&Doc { defs: vec![def], versions: 0 }).unwrap());
+        decode(&bytes)
+    };
+    assert_eq!(doc(1).unwrap().defs[ROOT].mesh.edges().len(), 1, "the mirrors match the model");
+    assert_eq!(doc(5).unwrap_err(), "damaged: definition 0's mesh refers to an element that is not there");
+}
+
+#[derive(serde::Serialize)]
+struct V {
+    pos: [f64; 3],
+    edges: Vec<usize>,
+}
+#[derive(serde::Serialize)]
+struct E {
+    ends: [usize; 2],
+    faces: Vec<usize>,
+    hidden: bool,
+    soft: bool,
+    curve: Option<usize>,
+}
+#[derive(serde::Serialize)]
+struct M {
+    vertices: Vec<V>,
+    edges: Vec<E>,
+    faces: Vec<()>,
+    curves: Vec<()>,
+}
+#[derive(serde::Serialize)]
+struct D {
+    name: String,
+    group: bool,
+    mesh: M,
+    instances: Vec<()>,
+    version: u64,
+}
+#[derive(serde::Serialize)]
+struct Doc {
+    defs: Vec<D>,
+    versions: u64,
+}
+
+// FILE-006
+#[test]
+fn file_006_save_is_atomic() {
+    let path = temp("atomic.sketchy");
+    file::write(&path, b"first").unwrap();
+    file::write(&path, &encode(&model())).unwrap();
+    assert_eq!(read(&path).unwrap(), model(), "a save replaces the file");
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    assert!(!PathBuf::from(&tmp).exists(), "no temporary file is left");
+
+    // A save that cannot write its temporary file leaves the previous file as it was.
+    fs::create_dir_all(&tmp).unwrap();
+    assert!(file::write(&path, b"second").is_err());
+    assert_eq!(read(&path).unwrap(), model());
+    fs::remove_dir(&tmp).unwrap();
+
+    // A save whose rename fails, here over a folder, removes its temporary file.
+    let folder = temp("folder.sketchy");
+    fs::create_dir_all(folder.join("inside")).unwrap();
+    assert!(file::write(&folder, b"x").is_err());
+    let mut folder_tmp = folder.as_os_str().to_owned();
+    folder_tmp.push(".tmp");
+    assert!(!PathBuf::from(folder_tmp).exists() && folder.join("inside").is_dir());
+
+    // A save into a folder that is not there fails and creates nothing.
+    let nowhere = temp("missing").join("folder").join("x.sketchy");
+    assert!(file::write(&nowhere, b"x").is_err());
+    assert!(!temp("missing").join("folder").exists());
+    fs::remove_dir_all(folder).unwrap();
+    fs::remove_file(path).unwrap();
+}
+
+// FILE-008
+#[test]
+fn file_008_recovery_copy_beside_the_document() {
+    let path = PathBuf::from("projects").join("house.sketchy");
+    assert_eq!(recovery(&path), PathBuf::from("projects").join("AutoSave_house.sketchy"));
+}

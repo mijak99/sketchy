@@ -22,8 +22,9 @@ pub struct Renderer {
     axis_vertices: wgpu::Buffer,
     faces: wgpu::RenderPipeline,
     edges: wgpu::RenderPipeline,
-    /// Each definition's mesh on the GPU.
+    /// Each definition's mesh on the GPU, for the document numbered `document`.
     meshes: HashMap<DefId, Gpu>,
+    document: u64,
     selected: Option<Selected>,
     selected_faces: wgpu::RenderPipeline,
     depth: Option<(wgpu::TextureView, [u32; 2])>,
@@ -57,6 +58,8 @@ pub struct Frame<'a> {
     pub placements: &'a [Placement],
     /// The path of the definition being edited; everything outside it fades (GRP-005).
     pub context: &'a [usize],
+    /// Changes when the document is replaced (New, Open).
+    pub document: u64,
     /// Entities of the definition being edited.
     pub selection: &'a Selection,
 }
@@ -264,6 +267,7 @@ impl Renderer {
             faces,
             edges,
             meshes: HashMap::new(),
+            document: 0,
             selected: None,
             selected_faces,
             depth: None,
@@ -300,6 +304,12 @@ impl Renderer {
         mut output: egui::FullOutput,
         frame: &Frame,
     ) {
+        // Another document's definitions share ids and versions with this one's.
+        if self.document != frame.document {
+            self.meshes.clear();
+            self.selected = None;
+            self.document = frame.document;
+        }
         if self.depth.as_ref().map(|d| d.1) != Some(frame.size) {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("depth"),

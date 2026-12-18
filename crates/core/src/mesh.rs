@@ -1,5 +1,6 @@
 //! Surface mesh of vertices, edges and planar faces with holes (docs/design/surface-mesh.md).
 
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::iter::once;
 
@@ -11,20 +12,20 @@ use robust::{Coord, orient2d};
 /// Points closer than this, in millimetres, are the same point.
 pub const TOLERANCE: f64 = 0.001;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct VertexId(pub usize);
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct EdgeId(pub usize);
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct FaceId(pub usize);
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Vertex {
     pub pos: DVec3,
     pub edges: Vec<EdgeId>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Edge {
     pub ends: [VertexId; 2],
     pub faces: Vec<FaceId>,
@@ -36,11 +37,11 @@ pub struct Edge {
     pub curve: Option<CurveId>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct CurveId(pub usize);
 
 /// An arc, circle or polygon drawn as one, kept so it can be edited as one (MESH-015).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Curve {
     pub centre: DVec3,
     /// Unit vector; the curve turns counter-clockwise about it.
@@ -67,14 +68,14 @@ impl Curve {
 }
 
 /// One use of an edge by a face loop, running from `from` to the edge's other end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HalfEdge {
     pub edge: EdgeId,
     pub from: VertexId,
 }
 
 /// A planar face: the outer loop runs counter-clockwise about `normal`, the holes clockwise.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Face {
     pub normal: DVec3,
     pub outer: Vec<HalfEdge>,
@@ -82,7 +83,7 @@ pub struct Face {
 }
 
 /// Ids index the slices returned by `vertices`, `edges` and `faces`.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Mesh {
     vertices: Vec<Vertex>,
     edges: Vec<Edge>,

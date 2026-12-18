@@ -39,7 +39,7 @@ A Cargo workspace with two crates:
 - Model coordinates are f64. The renderer sends f32 positions relative to each mesh's bounding-box centre and draws relative to the camera, so geometry far from the world origin, such as a georeferenced site plan, does not jitter.
 - A mesh keeps these invariants after every op: every face is planar within the model tolerance, vertices closer than the tolerance are one vertex, and edges that cross within a mesh are split at the crossing. Ops check the invariants in debug builds.
 - Geometry in different groups or components never merges; that is what groups are for.
-- The native file is a versioned binary serialization of the document. Saving writes a temporary file and renames it over the document, so a crash never leaves a half-written file. Autosave writes a recovery copy beside the document.
+- The native file (`.sketchy`) is the model serialized with serde and postcard behind a magic header and a format version ([ADR 0005](../adr/0005-postcard-document-format.md)); `sketchy_core::file` writes it, and reads and validates it before the app uses it. Saving writes a temporary file, flushes it and renames it over the document, so a crash never leaves a half-written file. Autosave writes a recovery copy, `AutoSave_<file name>`, beside the document every 5 minutes; a save or a clean close deletes it, so a copy found when opening means a crash, and the user is offered it ([document-files.md](../specs/document-files.md)). The app shell reads and writes files on a background thread, one at a time, and uses the system's file dialogs ([ADR 0006](../adr/0006-rfd-file-dialogs-and-chrono-local-time.md)).
 
 ## Cross-cutting
 
@@ -54,3 +54,5 @@ A Cargo workspace with two crates:
 - [0002. Planar surface mesh per group, not a solid kernel](../adr/0002-planar-surface-mesh-per-group.md)
 - [0003. SketchUp's interaction conventions](../adr/0003-sketchup-interaction-conventions.md)
 - [0004. Faces triangulated with the earcut crate](../adr/0004-earcut-face-triangulation.md) (proposed)
+- [0005. Native documents serialized with serde and postcard](../adr/0005-postcard-document-format.md) (proposed)
+- [0006. File dialogs with rfd, local time with chrono](../adr/0006-rfd-file-dialogs-and-chrono-local-time.md) (proposed)

@@ -2,6 +2,7 @@
 
 pub mod bvh;
 pub mod camera;
+pub mod file;
 pub mod inference;
 pub mod mesh;
 pub mod model;

@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 
 use glam::DAffine3;
+use serde::{Deserialize, Serialize};
 
 use crate::mesh::{EdgeId, FaceId, Mesh};
 use crate::transform::Items;
@@ -15,14 +16,14 @@ pub type DefId = usize;
 /// The top level's definition.
 pub const ROOT: DefId = 0;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Instance {
     pub def: DefId,
     /// From the definition's coordinates to its parent's.
     pub transform: DAffine3,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Definition {
     pub name: String,
     pub group: bool,
@@ -55,7 +56,7 @@ pub struct Placement {
     pub transform: DAffine3,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Model {
     pub defs: Vec<Definition>,
     /// The last version handed out.

@@ -19,8 +19,6 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 
-const TITLE: &str = "Untitled - sketchy";
-
 async fn device(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> (wgpu::Adapter, wgpu::Device, wgpu::Queue) {
     let adapter = instance
         .request_adapter(&wgpu::RequestAdapterOptions {
@@ -42,6 +40,7 @@ struct Running {
     queue: wgpu::Queue,
     renderer: Renderer,
     input: egui_winit::State,
+    title: String,
 }
 
 #[derive(Default)]
@@ -59,7 +58,7 @@ impl ApplicationHandler for Shell {
             return;
         }
         let attributes = Window::default_attributes()
-            .with_title(TITLE)
+            .with_title(self.app.title())
             .with_inner_size(winit::dpi::LogicalSize::new(1400.0, 900.0));
         let window = Arc::new(event_loop.create_window(attributes).expect("cannot open a window"));
         let display = Box::new(event_loop.owned_display_handle());
@@ -75,14 +74,19 @@ impl ApplicationHandler for Shell {
         surface.configure(&device, &config);
         let renderer = Renderer::new(&device, config.format);
         let input = egui_winit::State::new(self.ctx.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, None);
-        self.running = Some(Running { window, surface, config, device, queue, renderer, input });
+        let title = self.app.title();
+        self.running = Some(Running { window, surface, config, device, queue, renderer, input, title });
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let Some(r) = self.running.as_mut() else { return };
         let response = r.input.on_window_event(&r.window, &event);
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            // Asks to save changes first; the frame then closes the window (FILE-003).
+            WindowEvent::CloseRequested => {
+                self.app.request(ui::Then::Exit);
+                r.window.request_redraw();
+            }
             WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
                 r.config.width = size.width;
                 r.config.height = size.height;
@@ -107,6 +111,11 @@ impl ApplicationHandler for Shell {
                 let input = r.input.take_egui_input(&r.window);
                 let output = self.ctx.run_ui(input, |ui| self.app.ui(ui));
                 r.input.handle_platform_output(&r.window, output.platform_output.clone());
+                let title = self.app.title();
+                if title != r.title {
+                    r.window.set_title(&title);
+                    r.title = title;
+                }
                 if output.viewport_output.values().any(|v| v.commands.contains(&egui::ViewportCommand::Close)) {
                     event_loop.exit();
                 }
@@ -123,6 +132,7 @@ impl ApplicationHandler for Shell {
                     placements: &self.app.placements,
                     context: &self.app.path,
                     selection: &self.app.selection,
+                    document: self.app.document,
                 };
                 r.renderer.render(&r.device, &r.queue, &view, &self.ctx, output, &frame);
                 r.window.pre_present_notify();
@@ -191,6 +201,7 @@ fn screenshot(path: &str, app: &mut ui::App, frames: Vec<Vec<egui::Event>>) {
         placements: &app.placements,
         context: &app.path,
         selection: &app.selection,
+        document: app.document,
     };
     renderer.render(&device, &queue, &texture.create_view(&Default::default()), &ctx, output, &frame);
 
@@ -479,5 +490,39 @@ mod tests {
             screenshot(&out, &mut app, frames.into_iter().chain([vec![], vec![]]).collect());
             assert_eq!(app.outline().len(), 3);
         }
+    }
+
+    /// The File menu open, and the question New asks about changes not saved with the status bar
+    /// showing the last save; saves target/file-menu.png and target/save-changes.png for a look
+    /// against modeler-ux.md.
+    #[test]
+    #[ignore = "needs a GPU; writes target/file-menu.png and target/save-changes.png"]
+    fn file_screenshots() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/");
+        let drawn = || {
+            let mut app = ui::App::default();
+            let p = [(0.0, 0.0), (2000.0, 0.0), (2000.0, 1000.0), (0.0, 1000.0), (0.0, 0.0)];
+            app.work.mesh.add_polyline(&p.map(|(x, y)| dvec3(x, y, 0.0)), None);
+            app.mesh_changed();
+            app
+        };
+        let out = format!("{dir}file-menu.png");
+        let mut app = drawn();
+        screenshot(&out, &mut app, vec![]);
+        let at = egui::pos2(18.0, 10.0);
+        let click = [true, false].map(|pressed| vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+        // More frames, for the menu to size itself and fade in.
+        screenshot(&out, &mut app, click.into_iter().chain([vec![], vec![], vec![], vec![]]).collect());
+
+        let out = format!("{dir}save-changes.png");
+        let mut app = drawn();
+        app.file = Some(std::path::PathBuf::from(format!("{dir}house.sketchy")));
+        app.save();
+        app.wait();
+        app.work.mesh.add_edge(dvec3(0.0, 0.0, 0.0), dvec3(2000.0, 1000.0, 0.0));
+        app.mesh_changed();
+        app.request(ui::Then::New);
+        screenshot(&out, &mut app, vec![vec![]]);
+        assert_eq!(app.title(), "house.sketchy* - sketchy");
     }
 }

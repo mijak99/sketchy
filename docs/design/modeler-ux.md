@@ -149,6 +149,13 @@ Hovering an edge or point for a moment makes it the reference for parallel, perp
 
 Right-click selects what is under the cursor unless it is selected already, then shows the commands for the selection: Erase, Hide, Edit Group / Edit Component, Make Unique, Make Group, Make Component, Explode, Reverse Faces, Intersect Faces, Soften/Smooth Edges, Zoom Selection, Entity Info, and Export Section as DXF on a section plane.
 
+## Documents
+
+- **Title bar**: the document's file name, or `Untitled` before its first save, then ` - sketchy`; `*` follows the name while there are changes not saved, as in `house.sketchy* - sketchy`.
+- **File menu**: New, Open..., Save, Save As..., then Exit. Open... and Save As... show the system's file dialogs for `.sketchy` documents.
+- **Unsaved changes**: New, Open..., Exit and closing the window ask `Save changes to "house.sketchy"?` with Save, Don't Save and Cancel when there are changes not saved.
+- **Autosave**: every 5 minutes, changes not saved to a document that has a file go to a recovery copy beside it, `AutoSave_house.sketchy`. Saving or closing the document deletes the copy; after a crash it stays, and opening the document asks `"house.sketchy" was not closed properly. Open the recovery copy written at 14:32?` with Open Recovery Copy and Open Saved File.
+
 ## States
 
 | State | What the user sees |

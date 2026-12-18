@@ -4,6 +4,7 @@ use egui::{Color32, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Stroke, Ve
 use glam::{DAffine3, DVec2, DVec3};
 use sketchy_core::camera::{Camera, StandardView};
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use sketchy_core::inference::{Arrow, DWELL, Engine, Inference, Kind, MeshIndex, Placed, Probe, RADIUS_PX, pick, pick_entity, screen_nearest};
 use sketchy_core::mesh::{Edge, EdgeId, TOLERANCE, VertexId};
@@ -12,6 +13,11 @@ use sketchy_core::select::{self, Entity, Op, Selection};
 use sketchy_core::transform::{Bent, Items};
 use sketchy_core::undo::History;
 use sketchy_core::units::{format_length, parse_length};
+
+mod document;
+
+use document::{Ask, Job};
+pub use document::Then;
 
 use crate::line::{Commit, LineTool};
 use crate::pushpull::PushPullTool;
@@ -268,6 +274,28 @@ pub struct App {
     marked: Option<Vec<EdgeId>>,
     /// The selection box's or lasso's points from the press; `None` with no drag under way, or after Esc.
     outline: Option<Vec<Pos2>>,
+    /// The document's file; `None` until it is first saved (FILE-001).
+    pub file: Option<PathBuf>,
+    /// Changes made to the document, and how many of them its file and its recovery copy hold (FILE-002, FILE-008).
+    edits: u64,
+    saved: u64,
+    autosaved: u64,
+    /// egui's time this frame, and at the last save, autosave or open, which autosave counts from.
+    now: f64,
+    autosave_clock: f64,
+    /// The file being read or written (FILE-007).
+    job: Option<Job>,
+    /// The question or message over the window (FILE-003, FILE-009).
+    ask: Option<Ask>,
+    /// The status bar's "Saved 14:32", or why an autosave failed (FILE-007, FILE-008).
+    saved_label: String,
+    /// Changes when the document is replaced, so the renderer drops the old one's buffers.
+    pub document: u64,
+    /// The window may close.
+    quit: bool,
+    /// What the next file dialog answers in tests.
+    #[cfg(test)]
+    picked: Option<PathBuf>,
 }
 
 impl Default for App {
@@ -306,6 +334,19 @@ impl Default for App {
             steps: History::default(),
             marked: None,
             outline: None,
+            file: None,
+            edits: 0,
+            saved: 0,
+            autosaved: 0,
+            now: 0.0,
+            autosave_clock: 0.0,
+            job: None,
+            ask: None,
+            saved_label: String::new(),
+            document: 0,
+            quit: false,
+            #[cfg(test)]
+            picked: None,
         };
         app.load();
         app
@@ -408,6 +449,7 @@ impl App {
         let version = self.model.defs[d].version;
         self.model.defs[d] = Definition { version, ..self.work.mapped(&t.inverse()) };
         self.model.touch(d);
+        self.edits += 1;
         self.refresh();
     }
 
@@ -451,6 +493,7 @@ impl App {
         let (d, _) = self.context();
         self.steps.commit(name, self.model.snapshot(&[d]));
         f(&mut self.model, d);
+        self.edits += 1;
         self.load();
     }
 
@@ -638,6 +681,7 @@ impl App {
                 self.path.truncate(k);
             }
             self.cancel();
+            self.edits += 1;
             self.load();
         }
     }
@@ -942,9 +986,14 @@ impl App {
 
     /// Lays out the whole window for one frame and handles its input.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        self.files(ui.ctx());
         self.shortcuts(ui.ctx());
-        egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        // While a file is read, nothing may change the document it replaces (FILE-007).
+        if self.opening() {
+            ui.disable();
+        }
+        egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         egui::Panel::left("tools").resizable(false).show(ui, |ui| self.toolbar(ui));
         if self.show_tray {
             egui::Panel::right("tray").min_size(240.0).show(ui, |ui| {
@@ -961,6 +1010,7 @@ impl App {
         }
         egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui));
         self.naming_dialog(ui.ctx());
+        self.file_dialog(ui.ctx());
     }
 
     /// The Outliner: each group and component indented under the one holding it; a click selects it (GRP-011).
@@ -1037,7 +1087,7 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() {
+        if ctx.egui_wants_keyboard_input() || self.ask.is_some() || self.opening() {
             return;
         }
         let events = ctx.input(|i| i.events.clone());
@@ -1076,6 +1126,10 @@ impl App {
                         // Held, Undo and Redo repeat.
                         Key::Z if m.command && !typing => self.undo(m.shift && cfg!(target_os = "macos")),
                         Key::Y if m.command && !typing && !cfg!(target_os = "macos") => self.undo(true),
+                        Key::N if m.command && !m.shift && !m.alt && !repeat => self.request(Then::New),
+                        Key::O if m.command && !m.shift && !m.alt && !repeat => self.open(),
+                        Key::S if m.command && m.shift && !m.alt && !repeat => self.save_as(),
+                        Key::S if m.command && !m.alt && !repeat => self.save(),
                         _ if typing || repeat => {}
                         Key::A if m.command => self.select_all(),
                         Key::T if m.command => self.selection.clear(),
@@ -1130,11 +1184,7 @@ impl App {
         egui::MenuBar::new().ui(ui, |ui| {
             for menu in MENUS {
                 ui.menu_button(menu, |ui| match menu {
-                    "File" => {
-                        if ui.button("Exit").clicked() {
-                            ui.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                    }
+                    "File" => self.file_menu(ui),
                     "Edit" => self.edit_menu(ui),
                     "View" => {
                         ui.checkbox(&mut self.show_axes, "Axes");
@@ -1151,6 +1201,28 @@ impl App {
                 });
             }
         });
+    }
+
+    /// File: New, Open..., Save, Save As..., Exit (FILE-001).
+    fn file_menu(&mut self, ui: &mut egui::Ui) {
+        let key = |k: &str| if cfg!(target_os = "macos") { k.replace("Ctrl", "Cmd").replace("Cmd+Shift", "Shift+Cmd") } else { k.to_owned() };
+        if ui.add(egui::Button::new("New").shortcut_text(key("Ctrl+N"))).clicked() {
+            self.request(Then::New);
+        }
+        if ui.add(egui::Button::new("Open...").shortcut_text(key("Ctrl+O"))).clicked() {
+            self.open();
+        }
+        ui.separator();
+        if ui.add(egui::Button::new("Save").shortcut_text(key("Ctrl+S"))).clicked() {
+            self.save();
+        }
+        if ui.add(egui::Button::new("Save As...").shortcut_text(key("Ctrl+Shift+S"))).clicked() {
+            self.save_as();
+        }
+        ui.separator();
+        if ui.button("Exit").clicked() {
+            self.request(Then::Exit);
+        }
     }
 
     fn edit_menu(&mut self, ui: &mut egui::Ui) {
@@ -1283,6 +1355,8 @@ impl App {
                     ui.add_sized([110.0, 16.0], egui::Label::new(text));
                 });
                 ui.label(label);
+                ui.separator();
+                self.file_status(ui);
             });
         });
     }
@@ -1290,6 +1364,9 @@ impl App {
     fn viewport(&mut self, ui: &mut egui::Ui) {
         self.viewport = ui.max_rect();
         let response = ui.allocate_rect(self.viewport, Sense::click_and_drag());
+        if self.opening() {
+            return;
+        }
         let (mods, press, latest, time) =
             ui.input(|i| (i.modifiers, i.pointer.press_origin(), i.pointer.latest_pos(), i.time));
 
@@ -3409,5 +3486,267 @@ mod tests {
         assert_eq!((h.app.path.clone(), h.app.selection.clone()), (vec![0], Selection::from([Entity::Instance(0)])));
         h.app.outliner_select(&[0]);
         assert_eq!((h.app.path.clone(), h.app.selection.clone()), (vec![], Selection::from([Entity::Instance(0)])));
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sketchy-ui-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Runs frames until the file being read or written is taken in.
+    fn settle(h: &mut Harness) {
+        while h.app.job.is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            h.frame(vec![]);
+        }
+    }
+
+    // FILE-001, FILE-002, FILE-005, FILE-007
+    #[test]
+    fn file_001_file_002_save_new_open_and_save_as() {
+        use sketchy_core::file::read;
+        let dir = temp_dir("commands");
+        let mut h = Harness::new();
+        assert_eq!(h.app.title(), "Untitled - sketchy");
+        ground_rect(&mut h, &[500.0]);
+        assert_eq!(h.app.title(), "Untitled* - sketchy");
+        let drawn = h.app.model.clone();
+        // Save on a document never saved is Save As, which adds the extension.
+        h.app.picked = Some(dir.join("house"));
+        h.key(Key::S, Modifiers::COMMAND);
+        settle(&mut h);
+        let path = dir.join("house.sketchy");
+        assert_eq!(h.app.file.as_deref(), Some(path.as_path()));
+        assert_eq!(h.app.title(), "house.sketchy - sketchy");
+        assert!(h.app.saved_label.starts_with("Saved "), "{}", h.app.saved_label);
+        assert_eq!(read(&path).unwrap(), drawn);
+
+        h.key(Key::N, Modifiers::COMMAND);
+        assert_eq!((h.app.title(), &h.app.model), ("Untitled - sketchy".to_owned(), &Model::default()));
+
+        h.app.picked = Some(path.clone());
+        h.key(Key::O, Modifiers::COMMAND);
+        assert_eq!(h.app.title(), "house.sketchy - sketchy", "the name shows at once");
+        settle(&mut h);
+        assert_eq!(h.app.model, drawn);
+        assert!(!h.app.modified() && h.app.steps.names() == (None, None), "opened unchanged, nothing to undo");
+
+        h.app.picked = Some(dir.join("copy.sketchy"));
+        h.key(Key::S, Modifiers::COMMAND | Modifiers::SHIFT);
+        settle(&mut h);
+        assert_eq!(h.app.title(), "copy.sketchy - sketchy");
+        assert_eq!(read(&dir.join("copy.sketchy")).unwrap(), drawn);
+
+        // A cancelled dialog changes nothing.
+        h.key(Key::O, Modifiers::COMMAND);
+        h.key(Key::S, Modifiers::COMMAND | Modifiers::SHIFT);
+        assert!(h.app.job.is_none() && h.app.ask.is_none());
+        assert_eq!(h.app.title(), "copy.sketchy - sketchy");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // FILE-003
+    #[test]
+    fn file_003_unsaved_changes_ask_first() {
+        let dir = temp_dir("unsaved");
+        let mut h = Harness::new();
+        ground_rect(&mut h, &[]);
+        let drawn = h.app.model.clone();
+        h.key(Key::N, Modifiers::COMMAND);
+        assert_eq!(h.app.ask, Some(Ask::Save(Then::New)));
+        h.key(Key::L, Modifiers::NONE);
+        assert_eq!(h.app.tool, Tool::Select, "keys wait for the answer");
+        h.app.answer_save(None);
+        assert_eq!((&h.app.ask, &h.app.model), (&None, &drawn), "Cancel keeps the document");
+
+        h.key(Key::N, Modifiers::COMMAND);
+        h.app.answer_save(Some(true));
+        assert!(h.app.modified() && h.app.model == drawn, "cancelling Save's dialog keeps it too");
+
+        h.key(Key::N, Modifiers::COMMAND);
+        h.app.picked = Some(dir.join("a.sketchy"));
+        h.app.answer_save(Some(true));
+        assert_eq!(sketchy_core::file::read(&dir.join("a.sketchy")).unwrap(), drawn, "Save writes the file");
+        assert_eq!((h.app.title(), &h.app.model), ("Untitled - sketchy".to_owned(), &Model::default()), "and goes on");
+
+        ground_rect(&mut h, &[]);
+        h.key(Key::N, Modifiers::COMMAND);
+        h.app.answer_save(Some(false));
+        assert_eq!((h.app.title(), &h.app.model), ("Untitled - sketchy".to_owned(), &Model::default()), "Don't Save goes on");
+
+        // Closing the window asks too, and closes once answered.
+        ground_rect(&mut h, &[]);
+        h.app.request(Then::Exit);
+        assert!(!h.app.quit && h.app.ask == Some(Ask::Save(Then::Exit)));
+        h.app.answer_save(Some(false));
+        assert!(h.app.quit);
+        let mut h = Harness::new();
+        h.app.request(Then::Exit);
+        assert!(h.app.quit && h.app.ask.is_none(), "nothing to save, nothing asked");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // FILE-004, FILE-006
+    #[test]
+    fn file_004_file_006_failures_name_the_file_and_keep_the_document() {
+        let dir = temp_dir("failures");
+        let mut h = Harness::new();
+        ground_rect(&mut h, &[]);
+        let drawn = h.app.model.clone();
+        std::fs::write(dir.join("notes.sketchy"), "hello").unwrap();
+        h.app.picked = Some(dir.join("notes.sketchy"));
+        h.key(Key::O, Modifiers::COMMAND);
+        h.app.answer_save(Some(false));
+        settle(&mut h);
+        assert_eq!(h.app.ask, Some(Ask::Failed("Could not open \"notes.sketchy\": not a sketchy document".into())));
+        assert_eq!((&h.app.model, h.app.title()), (&drawn, "Untitled* - sketchy".to_owned()));
+
+        h.app.ask = None;
+        h.app.picked = Some(dir.join("missing").join("x.sketchy"));
+        h.key(Key::S, Modifiers::COMMAND);
+        settle(&mut h);
+        assert!(matches!(&h.app.ask, Some(Ask::Failed(m)) if m.starts_with("Could not save \"x.sketchy\": ")), "{:?}", h.app.ask);
+        assert!(h.app.modified() && h.app.file.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // FILE-008
+    #[test]
+    fn file_008_autosave_writes_a_recovery_copy_that_saving_and_closing_delete() {
+        use sketchy_core::file::{read, recovery};
+        let dir = temp_dir("autosave");
+        let path = dir.join("house.sketchy");
+        let copy = recovery(&path);
+        let mut h = Harness::new();
+        ground_rect(&mut h, &[]);
+        h.time += document::AUTOSAVE_SECS;
+        h.frame(vec![]);
+        assert!(h.app.job.is_none(), "a document never saved has no recovery copy");
+
+        h.app.picked = Some(path.clone());
+        h.key(Key::S, Modifiers::COMMAND);
+        settle(&mut h);
+        ground_rect(&mut h, &[500.0]);
+        settle(&mut h);
+        assert!(!copy.exists(), "not before the interval");
+        h.time += document::AUTOSAVE_SECS;
+        h.frame(vec![]);
+        settle(&mut h);
+        assert_eq!(read(&copy).unwrap(), h.app.model);
+        assert_ne!(read(&path).unwrap(), h.app.model, "the file is untouched");
+        assert!(h.app.modified());
+
+        h.key(Key::S, Modifiers::COMMAND);
+        settle(&mut h);
+        assert!(!copy.exists(), "saving deletes it");
+
+        ground_rect(&mut h, &[250.0]);
+        h.time += document::AUTOSAVE_SECS;
+        h.frame(vec![]);
+        settle(&mut h);
+        assert!(copy.exists());
+        // A file that fails to open leaves the document open, and its copy with it.
+        std::fs::write(dir.join("notes.sketchy"), "hello").unwrap();
+        h.app.picked = Some(dir.join("notes.sketchy"));
+        h.key(Key::O, Modifiers::COMMAND);
+        h.app.answer_save(Some(false));
+        settle(&mut h);
+        assert!(matches!(h.app.ask, Some(Ask::Failed(_))) && copy.exists());
+        h.app.ask = None;
+        h.key(Key::N, Modifiers::COMMAND);
+        h.app.answer_save(Some(false));
+        assert!(!copy.exists(), "closing deletes it");
+
+        // An autosave that fails says why, leaves the document as it was and waits for the next interval.
+        h.app.picked = Some(dir.join("gone").join("x.sketchy"));
+        std::fs::create_dir(dir.join("gone")).unwrap();
+        h.key(Key::S, Modifiers::COMMAND);
+        settle(&mut h);
+        std::fs::remove_dir_all(dir.join("gone")).unwrap();
+        ground_rect(&mut h, &[]);
+        let model = h.app.model.clone();
+        h.time += document::AUTOSAVE_SECS;
+        h.frame(vec![]);
+        settle(&mut h);
+        assert!(h.app.saved_label.starts_with("Autosave failed: "), "{}", h.app.saved_label);
+        assert!(h.app.ask.is_none() && h.app.modified() && h.app.model == model);
+        for _ in 0..5 {
+            h.frame(vec![]);
+            assert!(h.app.job.is_none(), "no retry before the interval");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // FILE-009
+    #[test]
+    fn file_009_recovery_copy_offered_after_a_crash() {
+        use sketchy_core::file::{read, recovery};
+        let dir = temp_dir("recovery");
+        let path = dir.join("house.sketchy");
+        let copy = recovery(&path);
+        let mut h = Harness::new();
+        h.app.picked = Some(path.clone());
+        h.key(Key::S, Modifiers::COMMAND);
+        settle(&mut h);
+        let saved = h.app.model.clone();
+        ground_rect(&mut h, &[]);
+        h.time += document::AUTOSAVE_SECS;
+        h.frame(vec![]);
+        settle(&mut h);
+        let recovered = h.app.model.clone();
+        // The app ends without closing the document, as in a crash.
+        drop(h);
+
+        let mut h = Harness::new();
+        h.app.picked = Some(path.clone());
+        h.key(Key::O, Modifiers::COMMAND);
+        // The question names the local time the copy was written, as 14:32.
+        assert!(matches!(&h.app.ask, Some(Ask::Recover(p, t)) if *p == path && t.len() == 5 && t.as_bytes()[2] == b':'), "{:?}", h.app.ask);
+        h.app.answer_recover(false);
+        settle(&mut h);
+        assert_eq!((&h.app.model, h.app.title()), (&saved, "house.sketchy - sketchy".to_owned()));
+        assert!(copy.exists(), "the copy stays until the document is saved or closed");
+        drop(h);
+
+        let mut h = Harness::new();
+        h.app.picked = Some(path.clone());
+        h.key(Key::O, Modifiers::COMMAND);
+        h.app.answer_recover(true);
+        assert_eq!(h.app.title(), "house.sketchy* - sketchy");
+        settle(&mut h);
+        assert_eq!((&h.app.model, h.app.title()), (&recovered, "house.sketchy* - sketchy".to_owned()));
+        assert_eq!(h.app.file.as_deref(), Some(path.as_path()));
+        assert!(copy.exists());
+        h.key(Key::S, Modifiers::COMMAND);
+        settle(&mut h);
+        assert!(!copy.exists(), "saving deletes the copy");
+        assert_eq!(read(&path).unwrap(), recovered);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // FILE-007
+    #[test]
+    fn file_007_nothing_changes_the_document_while_a_file_is_read() {
+        let mut h = Harness::new();
+        ground_rect(&mut h, &[]);
+        let drawn = h.app.model.clone();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            wait.recv().ok();
+            Err("not there".to_owned())
+        });
+        h.app.job = Some(Job::Open { thread, path: PathBuf::from("house.sketchy"), recovered: false });
+        assert_eq!(h.app.title(), "house.sketchy - sketchy");
+        h.key(Key::L, Modifiers::NONE);
+        h.key(Key::Z, Modifiers::COMMAND);
+        h.key(Key::A, Modifiers::COMMAND);
+        h.drag(PointerButton::Primary, h.centre(), h.centre() + vec2(100.0, 50.0));
+        assert_eq!((h.app.tool, &h.app.model, h.app.selection.len()), (Tool::Select, &drawn, 0));
+        go.send(()).unwrap();
+        settle(&mut h);
+        assert!(matches!(&h.app.ask, Some(Ask::Failed(m)) if m == "Could not open \"house.sketchy\": not there"));
+        assert_eq!((h.app.title(), &h.app.model), ("Untitled* - sketchy".to_owned(), &drawn));
     }
 }
