@@ -103,6 +103,41 @@ impl Mesh {
         Self::default()
     }
 
+    /// A mesh built at once from points and planar faces, as the glTF importer does (GLTF-004):
+    /// each face is its normal with its loops as closed vertex ids, the first the outside and the
+    /// rest holes in it. A pair met by more than one loop becomes one edge every face lists.
+    pub(crate) fn from_loops(points: &[DVec3], faces: &[(DVec3, Vec<Vec<usize>>)]) -> Self {
+        let mut mesh = Mesh { vertices: points.iter().map(|&p| Vertex { pos: p, edges: Vec::new() }).collect(), edges: Vec::new(), faces: Vec::new(), curves: Vec::new() };
+        let mut edge_of: HashMap<(VertexId, VertexId), EdgeId> = HashMap::new();
+        for (normal, loops) in faces {
+            let f = FaceId(mesh.faces.len());
+            let mut face = Face { normal: *normal, outer: Vec::new(), holes: loops.iter().skip(1).map(|_| Vec::new()).collect() };
+            for (n, ring) in loops.iter().enumerate() {
+                for w in ring.windows(2) {
+                    let (a, b) = (VertexId(w[0]), VertexId(w[1]));
+                    if a == b {
+                        continue;
+                    }
+                    let e = *edge_of.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                        let e = EdgeId(mesh.edges.len());
+                        mesh.edges.push(Edge { ends: [a, b], faces: Vec::new(), hidden: false, soft: false, curve: None });
+                        mesh.vertices[a.0].edges.push(e);
+                        mesh.vertices[b.0].edges.push(e);
+                        e
+                    });
+                    mesh.edges[e.0].faces.push(f);
+                    if n == 0 {
+                        face.outer.push(HalfEdge { edge: e, from: a });
+                    } else {
+                        face.holes[n - 1].push(HalfEdge { edge: e, from: a });
+                    }
+                }
+            }
+            mesh.faces.push(face);
+        }
+        mesh
+    }
+
     pub fn vertices(&self) -> &[Vertex] {
         &self.vertices
     }

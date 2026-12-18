@@ -7,7 +7,7 @@ use gltf::buffer::Source;
 use gltf::mesh::Mode;
 use gltf::{Gltf, Node};
 
-use crate::mesh::{Mesh, FaceId, TOLERANCE};
+use crate::mesh::{Mesh, TOLERANCE, dominant_axis, inside, proj};
 use crate::model::{Definition, Instance, Model, ROOT, UNTAGGED};
 
 /// Triangles are coplanar, and vertices one vertex, within this many mm. It is wider than the
@@ -108,10 +108,9 @@ fn visit(node: Node, parent: DMat4, blob: Option<&[u8]>, depth: usize, seen: &mu
     node.children().try_for_each(|c| visit(c, m, blob, depth + 1, seen, out))
 }
 
-/// A flat patch of triangles: its unit normal, its plane's offset along it, and the triangles.
+/// A flat patch of triangles: its unit normal and the triangles in it.
 struct Region {
     n: DVec3,
-    d: f64,
     tris: Vec<usize>,
 }
 
@@ -167,11 +166,14 @@ fn build(tris: &[[DVec3; 3]]) -> Mesh {
                 }
             }
         }
-        regions.push(Region { n, d, tris });
+        regions.push(Region { n, tris });
     }
 
-    // Draw each region's boundary; the mesh finds the faces it closes.
-    let mut mesh = Mesh::new();
+    // Each region's boundary loops become faces of the mesh directly (GLTF-004): the loop running
+    // counter-clockwise about the region's normal is the outside, and the loops inside it holes.
+    // ponytail: faces keep the welded points' raw positions, so a merged region can lie up to
+    // FLAT off its plane; project them per face if an edit ever needs tighter planarity.
+    let mut faces: Vec<(DVec3, Vec<Vec<usize>>)> = Vec::new();
     for r in &regions {
         let directed: HashSet<(usize, usize)> = r.tris.iter().flat_map(|&t| (0..3).map(move |k| (t, k))).map(|(t, k)| side(t, k)).collect();
         let mut boundary: Vec<(usize, usize)> = directed.iter().copied().filter(|&(a, b)| !directed.contains(&(b, a))).collect();
@@ -181,6 +183,7 @@ fn build(tris: &[[DVec3; 3]]) -> Mesh {
             leaving.entry(a).or_default().push(b);
         }
         let mut used: HashSet<(usize, usize)> = HashSet::new();
+        let mut loops: Vec<Vec<usize>> = Vec::new();
         for &(a, b) in &boundary {
             if !used.insert((a, b)) {
                 continue;
@@ -193,45 +196,52 @@ fn build(tris: &[[DVec3; 3]]) -> Mesh {
                 used.insert((at, to));
                 at = to;
             }
-            let p: Vec<DVec3> = walk.iter().map(|&i| pts[i]).collect();
-            let mut keep: Vec<DVec3> = (0..p.len())
+            // A point where the loop runs straight on is dropped, and the loop is closed.
+            let mut keep: Vec<usize> = (0..walk.len())
                 .filter(|&i| {
-                    let (prev, next) = (p[(i + p.len() - 1) % p.len()], p[(i + 1) % p.len()]);
+                    let (prev, next, p) = (pts[walk[(i + walk.len() - 1) % walk.len()]], pts[walk[(i + 1) % walk.len()]], pts[walk[i]]);
                     let line = next - prev;
-                    // Dropped where the loop runs straight on.
-                    !(line.length() > 0.0 && line.cross(p[i] - prev).length() <= TOLERANCE * line.length() && (p[i] - prev).dot(next - p[i]) > 0.0)
+                    !(line.length() > 0.0 && line.cross(p - prev).length() <= TOLERANCE * line.length() && (p - prev).dot(next - p) > 0.0)
                 })
-                .map(|i| p[i] - r.n * (r.n.dot(p[i]) - r.d))
+                .map(|i| walk[i])
                 .collect();
             if keep.len() >= 3 {
                 keep.push(keep[0]);
-                mesh.add_polyline(&keep, None);
+                loops.push(keep);
             }
         }
-    }
-
-    // A hole's boundary also closes a face over the hole, and faces may close where no triangle
-    // is: erase those; turn the others to face as their triangles do.
-    let (mut reverse, mut erase) = (Vec::new(), Vec::new());
-    for f in (0..mesh.faces().len()).map(FaceId) {
-        let [a, b, c] = mesh.triangles(f)[0].map(|v| mesh.pos(v));
-        let inside = (a + b + c) / 3.0;
-        let normal = mesh.faces()[f.0].normal;
-        let under = regions.iter().find(|r| {
-            r.n.cross(normal).length() < 1e-4
-                && (r.n.dot(inside) - r.d).abs() <= FLAT
-                && r.tris.iter().any(|&t| {
-                    let [a, b, c] = tri[t].0.map(|i| pts[i]);
-                    [(a, b), (b, c), (c, a)].iter().all(|&(p, q)| (q - p).cross(inside - p).dot(r.n) >= -1e-9)
-                })
-        });
-        match under {
-            Some(r) if r.n.dot(normal) < 0.0 => reverse.push(f),
-            Some(_) => {}
-            None => erase.push(f),
+        // The outside runs counter-clockwise about the normal, a hole the other way; a region
+        // pinched at a point can hold more than one outside, and each hole goes in the smallest
+        // outside that holds it.
+        let area = |l: &[usize]| l.windows(2).map(|w| (pts[w[0]] - pts[l[0]]).cross(pts[w[1]] - pts[l[0]]).dot(r.n)).sum::<f64>();
+        let k = dominant_axis(r.n);
+        let poly = |l: &[usize]| l.iter().map(|&v| proj(pts[v], k)).collect::<Vec<_>>();
+        let mut outsides: Vec<usize> = Vec::new();
+        let mut holes: Vec<usize> = Vec::new();
+        for (i, l) in loops.iter().enumerate() {
+            match area(l).total_cmp(&0.0) {
+                std::cmp::Ordering::Greater => outsides.push(i),
+                std::cmp::Ordering::Less => holes.push(i),
+                std::cmp::Ordering::Equal => {}
+            }
+        }
+        let mut by_outside: Vec<Vec<usize>> = vec![Vec::new(); outsides.len()];
+        for &h in &holes {
+            let probe = proj(pts[loops[h][0]], k);
+            let best = outsides
+                .iter()
+                .enumerate()
+                .filter(|&(_, &o)| inside(probe, poly(&loops[o])))
+                .min_by(|&(_, &x), &(_, &y)| area(&loops[x]).total_cmp(&area(&loops[y])));
+            if let Some((j, _)) = best {
+                by_outside[j].push(h);
+            }
+        }
+        for (j, &o) in outsides.iter().enumerate() {
+            let mut face = vec![loops[o].clone()];
+            face.extend(by_outside[j].iter().map(|&h| loops[h].clone()));
+            faces.push((r.n, face));
         }
     }
-    reverse.into_iter().for_each(|f| mesh.reverse(f));
-    mesh.erase(&[], &erase);
-    mesh
+    Mesh::from_loops(&pts, &faces)
 }

@@ -211,6 +211,7 @@ fn gltf_003_millimetres_with_z_up() {
 fn gltf_004_a_wall_of_two_triangles_is_one_face() {
     let m = mesh_of(&glb(&[wall(4.0, 3.0)]));
     assert_eq!((m.faces().len(), m.edges().len(), m.vertices().len()), (1, 4, 4));
+    m.check().unwrap();
 }
 
 // GLTF-004
@@ -233,6 +234,7 @@ fn gltf_004_a_hole_stays_a_hole() {
     assert_eq!((m.faces().len(), m.edges().len()), (1, 8));
     assert_eq!(m.faces()[0].holes.len(), 1);
     assert!(!m.face_contains(sketchy_core::mesh::FaceId(0), DVec3::new(2000.0, 0.0, 2000.0)), "the opening is open");
+    m.check().unwrap();
 }
 
 // GLTF-004
