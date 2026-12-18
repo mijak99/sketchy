@@ -1583,9 +1583,9 @@ impl App {
                     let selected = action == Some(Action::Tool(self.tool));
                     let tip = if key.is_empty() { name.to_owned() } else { format!("{name} ({key})") };
                     // The icon shows at 20 pt inside the 28 pt button; egui greys it out with the
-                    // button when the tool is not built yet (ADR 0007).
+                    // button when the tool is not built yet (ADR 0008).
                     let texture = crate::icons::texture(ui.ctx(), icon);
-                    let image = egui::Image::from_texture(&texture).fit_to_exact_size(Vec2::splat(20.0));
+                    let image = egui::Image::from_texture(&texture).fit_to_exact_size(Vec2::splat(20.0)).alt_text(name);
                     let button = egui::Button::selectable(selected, image).min_size(size);
                     let response = ui.add_enabled(action.is_some(), button).on_hover_text(&tip).on_disabled_hover_text(&tip);
                     if response.clicked()
@@ -2473,13 +2473,13 @@ mod tests {
                 "Orbit", "Pan", "Zoom", "Zoom Window", "Zoom Extents", "Previous", "Section Plane",
             ]
         );
-        // Every toolbar button names an embedded icon, and no embedded icon goes unused (ADR 0007).
+        // Every toolbar button names an embedded icon, and no embedded icon goes unused (ADR 0008).
         let icons: Vec<&str> = TOOLBAR.iter().flat_map(|r| r.iter().map(|b| b.0)).collect();
         for name in &icons {
             assert!(crate::icons::ICONS.iter().any(|(n, _)| n == name), "no icon for {name:?}");
         }
         for (name, _) in crate::icons::ICONS {
-            assert!(icons.contains(&name), "the icon {name:?} is not on the toolbar");
+            assert!(icons.contains(name), "the icon {name:?} is not on the toolbar");
         }
         assert_eq!(MENUS, ["File", "Edit", "View", "Camera", "Draw", "Tools", "Window", "Help"]);
         assert_eq!(TRAY, ["Entity Info", "Materials", "Components", "Tags", "Scenes", "Outliner"]);

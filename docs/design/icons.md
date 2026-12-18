@@ -1,13 +1,13 @@
 # Icons
 
-The toolbar's icons: one original SVG per tool in `assets/icons/`, sketchy's own artwork in the spirit of SketchUp's Large Tool Set ([ADR 0003](../adr/0003-sketchup-interaction-conventions.md)). The app rasterizes them at build time and shows each in its toolbar button ([ADR 0007](../adr/0007-icons-rasterized-at-build-time.md)). Menus and tray stay text-only, as in SketchUp.
+The toolbar's icons: one original SVG per tool in `assets/icons/`, sketchy's own artwork in the spirit of SketchUp's Large Tool Set ([ADR 0003](../adr/0003-sketchup-interaction-conventions.md)). The app rasterizes them at build time and shows each in its toolbar button ([ADR 0008](../adr/0008-icons-rasterized-at-build-time-revised.md)). Menus and tray stay text-only, as in SketchUp.
 
 ## Style guide
 
 Every icon follows the same rules, so the set reads as one hand's work:
 
 - Canvas: 32 x 32, the glyph centred inside a 2 pt margin.
-- Line art: round caps and joins everywhere. Outlines and shapes take 2 pt; a single stroke that carries the whole idea of the tool — a line, an arrow, a letter, a lens ring, corner brackets, a plus — takes 2.5 pt; fine marks drawn over a fill or beside a shape (drips, degree ticks, chords, grips, extension lines, centre points, eraser dividers) take 1.5 pt.
+- Line art: round caps and joins by default; butt caps where a stroke ends on a measured point or edge (Dimensions, Eraser, Protractor, Tape Measure, both arcs, Section Plane) and mitre joins on rectangles and boxes (Rectangle, Rotated Rectangle, Scale). Outlines and shapes take 2 pt; a single stroke that carries the whole idea of the tool — a line, an arrow, a letter, a lens ring, corner brackets, a plus — takes 2.5 pt; fine marks drawn over a fill or beside a shape (drips, degree ticks, chords, grips, extension lines, centre points, eraser dividers) take 1.5 pt.
 - Fills: flat only. No gradients, shadows, or outlines inside shapes.
 - Colours: a light outline `#d8d8d8` on every glyph, since the UI is dark, and one accent that says what the tool does. Marks drawn on a light or coloured fill stay dark `#2b2b2b`:
   - `#e06000` orange for motion and action (Push/Pull, Rotate, Offset, Orbit's ring);
@@ -45,7 +45,7 @@ Every icon follows the same rules, so the set reads as one hand's work:
 | Text | `text.svg` | Letter A |
 | Axes | `axes.svg` | Three axis arrows from one point |
 | Orbit | `orbit.svg` | Sphere with an orange ring |
-| Pan | `pan.svg` | Box with four outward arrows |
+| Pan | `pan.svg` | Open hand |
 | Zoom | `zoom.svg` | Lens with an orange plus |
 | Zoom Window | `zoom-window.svg` | Lens over a dashed rectangle |
 | Zoom Extents | `zoom-extents.svg` | Corner brackets around a face |

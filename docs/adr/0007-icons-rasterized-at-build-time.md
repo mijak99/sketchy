@@ -1,6 +1,6 @@
 # 0007. Toolbar icons are SVGs rasterized at build time
 
-Status: Accepted
+Status: Superseded by 0008
 Date: 2026-12-18
 
 ## Context
