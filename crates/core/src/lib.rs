@@ -3,6 +3,7 @@
 pub mod bvh;
 pub mod camera;
 pub mod file;
+pub mod gltf_import;
 pub mod inference;
 pub mod mesh;
 pub mod model;

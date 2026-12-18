@@ -152,7 +152,7 @@ Right-click selects what is under the cursor unless it is selected already, then
 ## Documents
 
 - **Title bar**: the document's file name, or `Untitled` before its first save, then ` - sketchy`; `*` follows the name while there are changes not saved, as in `house.sketchy* - sketchy`.
-- **File menu**: New, Open..., Save, Save As..., then Exit. Open... and Save As... show the system's file dialogs for `.sketchy` documents.
+- **File menu**: New, Open..., Save, Save As..., Import..., then Exit. Open... and Save As... show the system's file dialogs for `.sketchy` documents, Import... for glTF binaries (`.glb`).
 - **Unsaved changes**: New, Open..., Exit and closing the window ask `Save changes to "house.sketchy"?` with Save, Don't Save and Cancel when there are changes not saved.
 - **Autosave**: every 5 minutes, changes not saved to a document that has a file go to a recovery copy beside it, `AutoSave_house.sketchy`. Saving or closing the document deletes the copy; after a crash it stays, and opening the document asks `"house.sketchy" was not closed properly. Open the recovery copy written at 14:32?` with Open Recovery Copy and Open Saved File.
 
@@ -163,7 +163,7 @@ Right-click selects what is under the cursor unless it is selected already, then
 | Empty | A new document from the template: axes, ground plane, the Select tool, and the hint "Select objects. Shift to extend select. Drag mouse to select multiple." |
 | Loading | Opening a file shows its name in the title bar at once and a progress bar in the status bar; the window stays responsive and the model appears when read. |
 | Refreshing | A reference scan shows its geometry first, untextured, and its textures fill in while the user keeps working. |
-| Importing | A large import reads in the background with progress in the status bar; when ready, the imported group is attached to the cursor for placing. |
+| Importing | An import reads in the background with progress in the status bar; when ready, the imported groups are placed at the origin of the top level, ready to place with Move, and the status bar says how many came in and how many mesh primitives were skipped. |
 | Saving | Save and autosave never block the viewport; the status bar shows the time of the last save. |
 | Error | A failed operation leaves the model unchanged and explains why in the status bar. A file that fails to open shows a message naming the file and the reason; the current document stays open. |
 

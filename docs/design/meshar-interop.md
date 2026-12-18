@@ -11,7 +11,11 @@ What sketchy reads from and writes for meshar, the photogrammetry service. The u
 
 A primitives file in metres records the scan's scale as `meshar_units_per_m` in its scene extras. A scan is in meshar's model units, so it overlays the primitives once scaled by the inverse of that factor. sketchy applies it whichever arrives first: a scan imported after primitives is scaled on import, and primitives imported after a scan rescale that scan. With no primitives the scan stays in its own units, and the user scales it with the Tape Measure by typing the true length of a known distance.
 
-Any other glTF imports as one group per node, with its materials, and is editable.
+Any other glTF imports as one group per node, and is editable. Both come in at the origin of the top level, in millimetres with Z up, as [gltf-import.md](../specs/gltf-import.md) specifies.
+
+### How a node becomes a group
+
+`sketchy_core::gltf_import::import` reads a glTF binary with the `gltf` crate ([ADR 0009](../adr/0009-gltf-crate.md)) and returns the groups to add, so it is tested without a window. For each mesh node it applies the node's world transform and the unit and axis change to every triangle, welds vertices onto a grid of 0.01 mm, and gathers the triangles into planar components: triangles that share an edge and whose planes agree within 0.01 mm, which absorbs the single-precision positions glTF stores. The boundary of a component is the directed edges whose reverse no triangle of it has; they chain into loops, vertices where a loop runs straight on are dropped, and `Mesh::add_polyline` draws each loop, which forms the face as drawing it by hand would. A loop that bounds a hole fills in its own face, which is erased again; each face is turned to the way its triangles' winding faces. The app shell reads the file on a background thread like a document ([document-files.md](../specs/document-files.md)) and adds the definitions as one undo step.
 
 ## DXF import
 

@@ -7,7 +7,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
 use sketchy_core::file::{self, EXTENSION};
-use sketchy_core::model::Model;
+use sketchy_core::gltf_import::{self, Imported};
+use sketchy_core::model::{Model, ROOT};
 
 use super::{Action, App};
 
@@ -42,6 +43,8 @@ pub enum Ask {
 pub enum Job {
     Save { thread: JoinHandle<std::io::Result<()>>, path: PathBuf, edits: u64, autosave: bool },
     Open { thread: JoinHandle<Result<Model, String>>, path: PathBuf, recovered: bool },
+    /// A glTF binary being read for File > Import... (GLTF-001).
+    Import { thread: JoinHandle<Result<Imported, String>>, path: PathBuf },
 }
 
 fn name_of(path: Option<&Path>) -> String {
@@ -184,6 +187,29 @@ impl App {
         }
     }
 
+    /// File > Import...: picks a glTF binary and reads it on another thread (GLTF-001).
+    pub fn import(&mut self) {
+        let Some(path) = self.pick_import() else { return };
+        self.wait();
+        let from = path.clone();
+        let thread = thread::spawn(move || gltf_import::import(&fs::read(&from).map_err(|e| e.to_string())?));
+        self.job = Some(Job::Import { thread, path });
+    }
+
+    /// Adds what a file read holds to the top level, as one undo step (GLTF-001, GLTF-006).
+    fn add_imported(&mut self, imported: Imported) {
+        self.cancel();
+        self.steps.commit("Import", self.model.snapshot(&[ROOT]));
+        let (groups, skipped) = (imported.groups.len(), imported.skipped);
+        imported.add_to(&mut self.model);
+        self.edits += 1;
+        self.load();
+        self.saved_label = format!("Imported {groups} group{}", if groups == 1 { "" } else { "s" });
+        if skipped > 0 {
+            self.saved_label += &format!(", skipped {skipped} mesh primitive{} that {} not triangles", if skipped == 1 { "" } else { "s" }, if skipped == 1 { "is" } else { "are" });
+        }
+    }
+
     /// The file the Open (`save` false) or Save As dialog returns (ADR 0006); tests answer in `picked`.
     #[cfg(not(test))]
     fn pick(&mut self, save: bool) -> Option<PathBuf> {
@@ -201,6 +227,21 @@ impl App {
 
     #[cfg(test)]
     fn pick(&mut self, _save: bool) -> Option<PathBuf> {
+        self.picked.take()
+    }
+
+    /// The glTF binary the Import dialog returns (ADR 0006); tests answer in `picked`.
+    #[cfg(not(test))]
+    fn pick_import(&mut self) -> Option<PathBuf> {
+        let mut dialog = rfd::FileDialog::new().add_filter("glTF binary", &["glb"]);
+        if let Some(dir) = self.file.as_deref().and_then(Path::parent) {
+            dialog = dialog.set_directory(dir);
+        }
+        dialog.pick_file()
+    }
+
+    #[cfg(test)]
+    fn pick_import(&mut self) -> Option<PathBuf> {
         self.picked.take()
     }
 
@@ -248,6 +289,10 @@ impl App {
                 }
                 Err(e) => self.ask = Some(Ask::Failed(format!("Could not save \"{}\": {e}", name_of(Some(&path))))),
             },
+            Job::Import { thread, path } => match thread.join().expect("reading a file does not panic") {
+                Ok(imported) => self.add_imported(imported),
+                Err(e) => self.ask = Some(Ask::Failed(format!("Could not import \"{}\": {e}", name_of(Some(&path))))),
+            },
             Job::Open { thread, path, recovered } => match thread.join().expect("reading a file does not panic") {
                 Ok(model) => {
                     if let Some(old) = &self.file
@@ -273,6 +318,7 @@ impl App {
             let done = match job {
                 Job::Save { thread, .. } => thread.is_finished(),
                 Job::Open { thread, .. } => thread.is_finished(),
+                Job::Import { thread, .. } => thread.is_finished(),
             };
             if done {
                 self.wait();
@@ -332,7 +378,9 @@ impl App {
 
     /// The status bar's file part: the file being opened, or the last save (FILE-007).
     pub(super) fn file_status(&self, ui: &mut egui::Ui) {
-        if let Some(Job::Open { path, .. }) = &self.job {
+        if let Some(Job::Import { path, .. }) = &self.job {
+            ui.add(egui::ProgressBar::new(0.0).animate(true).desired_width(220.0).text(format!("Importing {}", name_of(Some(path)))));
+        } else if let Some(Job::Open { path, .. }) = &self.job {
             // file::read reads the file in one call, so the bar is indeterminate.
             ui.add(egui::ProgressBar::new(0.0).animate(true).desired_width(220.0).text(format!("Opening {}", name_of(Some(path)))));
         } else {

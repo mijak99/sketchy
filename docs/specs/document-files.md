@@ -12,7 +12,7 @@ A document is the model: every component definition with its name, group flag an
 
 ### FILE-001: File commands
 Status: approved
-The File menu SHALL hold New (Ctrl+N), Open... (Ctrl+O), Save (Ctrl+S), Save As... (Ctrl+Shift+S) and Exit, and the shortcuts SHALL run the same commands (Command instead of Ctrl on macOS). New SHALL replace the document with an empty one. Open... SHALL show the system's file dialog for sketchy documents and open the file picked. Save SHALL write the document to its file, and act as Save As... for a document that has none. Save As... SHALL show the system's save dialog, add `.sketchy` to a name without an extension, and make the file written the document's file. Cancelling a dialog SHALL change nothing.
+The File menu SHALL hold New (Ctrl+N), Open... (Ctrl+O), Save (Ctrl+S), Save As... (Ctrl+Shift+S), Import... ([gltf-import.md](gltf-import.md)) and Exit, and the shortcuts SHALL run the same commands (Command instead of Ctrl on macOS). New SHALL replace the document with an empty one. Open... SHALL show the system's file dialog for sketchy documents and open the file picked. Save SHALL write the document to its file, and act as Save As... for a document that has none. Save As... SHALL show the system's save dialog, add `.sketchy` to a name without an extension, and make the file written the document's file. Cancelling a dialog SHALL change nothing.
 
 ### FILE-002: Title bar
 Status: approved

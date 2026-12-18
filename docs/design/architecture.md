@@ -58,3 +58,4 @@ A Cargo workspace with two crates:
 - [0005. Native documents serialized with serde and postcard](../adr/0005-postcard-document-format.md) (proposed)
 - [0006. File dialogs with rfd, local time with chrono](../adr/0006-rfd-file-dialogs-and-chrono-local-time.md) (proposed)
 - [0008. Toolbar icons are SVGs rasterized at build time, revised](../adr/0008-icons-rasterized-at-build-time-revised.md) (proposed; supersedes 0007)
+- [0009. glTF read with the gltf crate](../adr/0009-gltf-crate.md) (proposed)

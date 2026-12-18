@@ -295,7 +295,7 @@ pub struct App {
     job: Option<Job>,
     /// The question or message over the window (FILE-003, FILE-009).
     ask: Option<Ask>,
-    /// The status bar's "Saved 14:32", or why an autosave failed (FILE-007, FILE-008).
+    /// The status bar's "Saved 14:32", why an autosave failed, or what an import added (FILE-007, FILE-008, GLTF-005).
     saved_label: String,
     /// Changes when the document is replaced, so the renderer drops the old one's buffers.
     pub document: u64,
@@ -1480,7 +1480,7 @@ impl App {
         });
     }
 
-    /// File: New, Open..., Save, Save As..., Exit (FILE-001).
+    /// File: New, Open..., Save, Save As..., Import..., Exit (FILE-001, GLTF-001).
     fn file_menu(&mut self, ui: &mut egui::Ui) {
         let key = |k: &str| if cfg!(target_os = "macos") { k.replace("Ctrl", "Cmd").replace("Cmd+Shift", "Shift+Cmd") } else { k.to_owned() };
         if ui.add(egui::Button::new("New").shortcut_text(key("Ctrl+N"))).clicked() {
@@ -1495,6 +1495,9 @@ impl App {
         }
         if ui.add(egui::Button::new("Save As...").shortcut_text(key("Ctrl+Shift+S"))).clicked() {
             self.save_as();
+        }
+        if ui.button("Import...").clicked() {
+            self.import();
         }
         ui.separator();
         if ui.button("Exit").clicked() {
@@ -3870,6 +3873,86 @@ mod tests {
         h.key(Key::S, Modifiers::COMMAND | Modifiers::SHIFT);
         assert!(h.app.job.is_none() && h.app.ask.is_none());
         assert_eq!(h.app.title(), "copy.sketchy - sketchy");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A glTF binary with one node, `wall`, holding a 4 m by 3 m wall of two triangles.
+    fn wall_glb() -> Vec<u8> {
+        let mut bin: Vec<u8> = [0.0f32, 0.0, 0.0, 4.0, 0.0, 0.0, 4.0, 3.0, 0.0, 0.0, 3.0, 0.0].iter().flat_map(|x| x.to_le_bytes()).collect();
+        bin.extend([0u16, 1, 2, 0, 2, 3].iter().flat_map(|x| x.to_le_bytes()));
+        let mut json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"name":"wall","mesh":0}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1}}]}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","min":[0,0,0],"max":[4,3,0]}},{{"bufferView":1,"componentType":5123,"count":6,"type":"SCALAR"}}],"bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":48}},{{"buffer":0,"byteOffset":48,"byteLength":12}}],"buffers":[{{"byteLength":{}}}]}}"#,
+            bin.len()
+        )
+        .into_bytes();
+        json.resize(json.len().next_multiple_of(4), b' ');
+        let total = (12 + 8 + json.len() + 8 + bin.len()) as u32;
+        [b"glTF".as_slice(), &2u32.to_le_bytes(), &total.to_le_bytes(), &(json.len() as u32).to_le_bytes(), b"JSON", &json, &(bin.len() as u32).to_le_bytes(), b"BIN\0", &bin].concat()
+    }
+
+    // GLTF-001, GLTF-005, GLTF-006
+    #[test]
+    fn gltf_001_gltf_005_gltf_006_import_adds_groups_as_one_undo_step() {
+        let dir = temp_dir("import");
+        let path = dir.join("walls.glb");
+        std::fs::write(&path, wall_glb()).unwrap();
+        let mut h = Harness::new();
+        // A cancelled dialog changes nothing.
+        h.app.import();
+        assert!(h.app.job.is_none() && !h.app.modified());
+
+        h.app.picked = Some(path.clone());
+        h.app.import();
+        assert!(matches!(h.app.job, Some(Job::Import { .. })), "read on another thread");
+        settle(&mut h);
+        let root = &h.app.model.defs[ROOT];
+        assert_eq!(root.instances.len(), 1);
+        let def = &h.app.model.defs[root.instances[0].def];
+        assert!(def.group && def.name == "wall" && root.instances[0].transform == glam::DAffine3::IDENTITY);
+        assert_eq!((def.mesh.faces().len(), def.mesh.bounds().unwrap().1), (1, DVec3::new(4000.0, 0.0, 3000.0)));
+        assert!(h.app.modified() && h.app.saved_label == "Imported 1 group", "{}", h.app.saved_label);
+        assert_eq!(h.app.steps.names(), (Some("Import"), None));
+        assert_eq!(h.app.model.placements().len(), 2);
+
+        // One undo step removes the groups, and redo brings them back.
+        h.app.undo(false);
+        assert!(h.app.model.defs[ROOT].instances.is_empty());
+        h.app.undo(true);
+        assert_eq!(h.app.model.defs[ROOT].instances.len(), 1);
+
+        // A file that cannot import changes nothing and says why.
+        let before = h.app.model.clone();
+        std::fs::write(&path, b"not a model").unwrap();
+        h.app.picked = Some(path.clone());
+        h.app.import();
+        settle(&mut h);
+        assert_eq!(h.app.ask, Some(Ask::Failed("Could not import \"walls.glb\": not a glTF binary".into())));
+        assert_eq!((h.app.model.clone(), h.app.steps.names()), (before, (Some("Import"), None)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // GLTF-001, GLTF-006
+    #[test]
+    fn gltf_001_gltf_006_an_import_lands_at_the_top_level_whatever_is_open() {
+        let dir = temp_dir("import-open");
+        let path = dir.join("walls.glb");
+        std::fs::write(&path, wall_glb()).unwrap();
+        let mut h = Harness::new();
+        h.app.picked = Some(path.clone());
+        h.app.import();
+        settle(&mut h);
+        h.app.enter(0);
+        assert_eq!(h.app.path, [0]);
+        h.app.picked = Some(path);
+        h.app.import();
+        settle(&mut h);
+        assert_eq!(h.app.model.defs[ROOT].instances.len(), 2, "both at the top level");
+        assert_eq!(h.app.model.defs[h.app.model.defs[ROOT].instances[0].def].instances.len(), 0, "none inside the open group");
+        assert_eq!(h.app.path, [0], "the group stays open");
+        // Undoing the import closes contexts back to the definition it changed.
+        h.app.undo(false);
+        assert!(h.app.path.is_empty());
+        assert_eq!(h.app.model.defs[ROOT].instances.len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 
