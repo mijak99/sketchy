@@ -4,7 +4,7 @@ title: Toolbar icons for the Large Tool Set
 status: Review
 assignee: []
 created_date: '2026-12-18T08:22:00Z'
-updated_date: '2026-12-18T11:24:00Z'
+updated_date: '2026-12-18T11:33:00Z'
 labels:
   - feat
 dependencies: []
@@ -33,6 +33,8 @@ Design one original SVG icon per toolbar tool in SketchUp's Large Tool Set style
 
 <!-- SECTION:NOTES:BEGIN -->
 Independent review (flow:review, fresh subagent): no blockers; all four ACs met. Should-fixes applied: icons.md stroke/offset/scale descriptions reconciled with the art; ADR 0007 png wording corrected; tools/write-icons.ps1 duplicate removed; test now ties every toolbar icon name to the embedded table; decoded rasters cached per process. Minor note left as-is: the modeler-ux mockup's ambiguous-width glyph alignment is pre-existing.
+
+Re-review: all seven should-fixes resolved, no blockers. Residual stroke-width conformance fixed: zoom handle 3 -> 2.5 pt, zoom-window lens ring 2 -> 2.5 pt, eraser divider 2 -> 1.5 pt; icons.md names the plus (2.5 pt) and eraser dividers (1.5 pt).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
