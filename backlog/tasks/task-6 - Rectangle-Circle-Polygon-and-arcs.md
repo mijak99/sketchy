@@ -1,10 +1,10 @@
 ---
 id: TASK-6
 title: Rectangle, Circle, Polygon and arcs
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-17T22:35:00Z'
-updated_date: '2026-12-17T22:35:00Z'
+updated_date: '2026-12-18T00:11:00Z'
 labels:
   - feat
 dependencies:
