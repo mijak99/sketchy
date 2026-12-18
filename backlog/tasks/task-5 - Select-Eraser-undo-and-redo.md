@@ -1,10 +1,10 @@
 ---
 id: TASK-5
 title: Select, Eraser, undo and redo
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-17T22:35:00Z'
-updated_date: '2026-12-18T00:10:00Z'
+updated_date: '2026-12-18T21:56:00Z'
 labels:
   - feat
 dependencies:
