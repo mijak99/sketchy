@@ -20,6 +20,9 @@ Axes: place a custom drawing origin and axis orientation by clicking origin, red
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
+- [ ] #1 Three clicks (origin, red-axis point, green-axis point) place the drawing axes; the drawn axes move
+- [ ] #2 Inference axis lines, arrow-key locks and the protractor colour follow the new axes; the ground plane does not
+- [ ] #3 The axes are saved: format version 3 files keep them and version 1 and 2 files still open
 <!-- AC:END -->
 
 ## Definition of Done
@@ -57,4 +60,6 @@ Step 6. Verify and finish: cargo build; cargo test; cargo clippy --all-targets -
 
 <!-- SECTION:NOTES:BEGIN -->
 Triage: feat (label set). Spec required (new docs/specs file, see the plan). No ADR. Risk: ambiguity medium (axes semantics fixed in the plan), impact radius high (Model, file format version 3, inference, render, app), reversibility hard (a file format version once released), UI impact new (a tool). Riskiest of the small tickets; stop and ask if a step grows.
+
+Acceptance criteria changed from the original: 'undoably' dropped (undo snapshots hold definitions only, like tags and scenes) and 'Measurements box follows' replaced by what actually uses the axes.
 <!-- SECTION:NOTES:END -->
