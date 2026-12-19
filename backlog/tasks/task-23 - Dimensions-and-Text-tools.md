@@ -4,7 +4,7 @@ title: Dimensions and Text tools
 status: To Do
 assignee: []
 created_date: '2026-12-19T21:49:00Z'
-updated_date: '2026-12-19T21:49:00Z'
+updated_date: '2026-12-19T21:54:00Z'
 labels:
   - feat
 dependencies:
@@ -29,3 +29,9 @@ Dimensions: linear dimension annotations between points or along an edge. Text: 
 <!-- DOD:BEGIN -->
 - [ ] #1 devkit check passes
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+DXF import (TASK-13) skips TEXT until text labels exist; import TEXT as labels once the Text tool is done (meshar-interop.md).
+<!-- SECTION:NOTES:END -->
