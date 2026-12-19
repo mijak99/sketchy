@@ -4,7 +4,7 @@ title: Axes tool
 status: To Do
 assignee: []
 created_date: '2026-12-19T21:49:00Z'
-updated_date: '2026-12-19T22:01:00Z'
+updated_date: '2026-12-19T22:02:00Z'
 labels:
   - feat
 dependencies:
@@ -21,7 +21,6 @@ Axes: place a custom drawing origin and axis orientation by clicking origin, red
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 Clicking origin and two axis directions moves the model's drawing axes, undoably
-- [ ] #2 Inference and the Measurements box follow the new axes
 <!-- AC:END -->
 
 ## Definition of Done
