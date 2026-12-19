@@ -1,10 +1,10 @@
 ---
 id: TASK-19
 title: Fast glTF import of large meshes
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-18T23:25:00Z'
-updated_date: '2026-12-18T23:30:00Z'
+updated_date: '2026-12-19T21:45:00Z'
 labels:
   - perf
 dependencies: []
