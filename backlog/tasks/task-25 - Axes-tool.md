@@ -20,7 +20,6 @@ Axes: place a custom drawing origin and axis orientation by clicking origin, red
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Clicking origin and two axis directions moves the model's drawing axes, undoably
 <!-- AC:END -->
 
 ## Definition of Done
