@@ -164,6 +164,12 @@ impl Tap {
     }
 }
 
+/// egui reports the modifier keys themselves as key events; pressing one is not "another key".
+fn is_modifier(key: egui::Key) -> bool {
+    use egui::Key::*;
+    matches!(key, ShiftLeft | ShiftRight | ControlLeft | ControlRight | AltLeft | AltRight | SuperLeft | SuperRight)
+}
+
 /// Why a Move was refused (XFORM-003).
 const BENT: &str = if cfg!(target_os = "macos") {
     "Moving this would bend a face out of its plane. Command = toggle Auto-fold."
@@ -1782,7 +1788,7 @@ impl App {
     fn taps(&mut self, ui: &egui::Ui, mods: Modifiers) {
         let (copy, fold) = if cfg!(target_os = "macos") { (mods.alt, mods.mac_cmd) } else { (mods.ctrl, mods.alt) };
         let other = ui.input(|i| {
-            i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. } | egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) | egui::Event::WindowFocused(_)))
+            i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, key, .. } if !is_modifier(*key)) || matches!(e, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) | egui::Event::WindowFocused(_)))
         });
         if self.copy_tap.update(copy, other) {
             match self.tool {
@@ -3344,10 +3350,13 @@ mod tests {
 
     /// Taps the copy modifier: pressed and released alone.
     fn tap_copy(h: &mut Harness) {
-        h.modifiers = if cfg!(target_os = "macos") { Modifiers::ALT } else { Modifiers::CTRL };
-        h.frame(vec![]);
+        // As egui-winit does, the modifier key itself arrives as a key event.
+        let (key, mods) = if cfg!(target_os = "macos") { (Key::AltLeft, Modifiers::ALT) } else { (Key::ControlLeft, Modifiers::CTRL) };
+        let event = |pressed, modifiers| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+        h.modifiers = mods;
+        h.frame(vec![event(true, mods)]);
         h.modifiers = Modifiers::NONE;
-        h.frame(vec![]);
+        h.frame(vec![event(false, Modifiers::NONE)]);
     }
 
     // XFORM-001
