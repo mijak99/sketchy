@@ -21,6 +21,8 @@ Offset (F): offset a face's edges, or selected coplanar edges, by a dragged or t
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 Offsetting a face creates an inner or outer loop at the dragged or typed distance
+- [ ] #2 Distance follows the cursor or is typed (positive outward), one undo step named Offset
+- [ ] #3 A collapsing, spiking or self-crossing offset is refused with a message and changes nothing
 <!-- AC:END -->
 
 ## Definition of Done
@@ -57,4 +59,6 @@ Step 4. Verify and finish: cargo build; cargo test; cargo clippy --all-targets -
 
 <!-- SECTION:NOTES:BEGIN -->
 Triage: feat (label set). Spec required (new docs/specs file, see the plan). No ADR. Risk: ambiguity low, impact radius low (new core module and tool), reversibility easy, UI impact new (a tool). Alt overlap is not built, see the plan.
+
+Acceptance criteria changed from the original: Alt overlap (modeler-ux.md) is not built here; it needs its own ticket.
 <!-- SECTION:NOTES:END -->
