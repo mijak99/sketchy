@@ -1,10 +1,10 @@
 ---
 id: TASK-28
 title: 'Imported DXF faces cannot be pushed up: open the layer group from the Outliner'
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-20T12:31:00Z'
-updated_date: '2026-12-20T13:36:00Z'
+updated_date: '2026-12-20T13:40:00Z'
 labels:
   - fix
 dependencies:
@@ -28,7 +28,7 @@ Fix: keep the layer structure (DXF-002, DXF-006 stay), make the layer one gestur
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 devkit check passes
+- [x] #1 devkit check passes
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -64,3 +64,9 @@ Ceiling / not done here: real meshar walls are often open (door and window gaps)
 <!-- SECTION:NOTES:BEGIN -->
 Implemented per plan. ui.rs: new pub fn outliner_enter (outliner_select + enter); Outliner rows select on click and open on double-click (clicked && !double_clicked / else double_clicked). Tests: grp_011_double_click_opens_the_row_for_editing; dxf_006_an_imported_outline_can_be_pushed_up imports a closed 1000x800 CUT rectangle, opens the layer group via outliner_enter, Push/Pulls a typed 3000 to a 6-face solid of exact 3000 mm height - the end-to-end guard TASK-13 AC#2 lacked. Docs: GRP-011 sentence + scenario, DXF-006 Pulling-a-wall scenario, meshar-interop.md reach-a-layer sentence, modeler-ux.md Outliner double-click line (review should-fix). Review: no blockers; nits fixed (PUSH-008 citation, scenario antecedent, exact height equality); egui wiring left untested per review (matches existing outliner test style). Follow-up candidate, pre-existing: DXF-006 text names Mesh::add_polyline but LINE and straight LWPOLYLINE segments are drawn with Mesh::add_edge (add_polyline wraps add_edge, so faces form; wording only). Commit b4c47c6 pushed to origin.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Delivered: an Outliner row now opens on double-click (pub fn outliner_enter in ui.rs; rows select on click, open on double-click), so an imported layer's faces are reachable in one gesture and Push/Pull works on them. App tests added: grp_011_double_click_opens_the_row_for_editing and dxf_006_an_imported_outline_can_be_pushed_up, the end-to-end guard TASK-13 AC#2 lacked (import a closed CUT rectangle, open its layer group, Push/Pull a typed 3000 to a 6-face solid of exact 3000 mm height). Docs updated: GRP-011 + scenario, DXF-006 + Pulling-a-wall scenario, meshar-interop.md reach-a-layer sentence, modeler-ux.md Outliner double-click line. cargo test, cargo clippy -D warnings and devkit check all pass. Commit b4c47c6 pushed to origin. Follow-up candidate (pre-existing, not from this change): the DXF-006 requirement text names Mesh::add_polyline, but LINE and straight LWPOLYLINE segments are drawn with Mesh::add_edge (add_polyline wraps add_edge, so closed loops still form faces and the core test passes) - wording only, no behaviour change; consider a docs-only reword. Manual check for the user: import a real plan.dxf, double-click the CUT row in the Outliner, press P, click a wall face.
+<!-- SECTION:FINAL_SUMMARY:END -->
