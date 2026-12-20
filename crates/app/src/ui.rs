@@ -51,6 +51,22 @@ pub enum Action {
     MakeComponent,
 }
 
+/// A command the search box runs: a tool's action, or one of the fixed commands (SRCH-002).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Command {
+    Run(Action),
+    New,
+    Open,
+    Save,
+    SaveAs,
+    Import,
+    Undo,
+    Redo,
+    SelectAll,
+    SelectNone,
+    Delete,
+}
+
 /// A toolbar button: icon name (icons.md), tool name, shortcut, and what it does
 /// (`None` while the tool is not built yet).
 type Button = (&'static str, &'static str, &'static str, Option<Action>);
@@ -237,6 +253,16 @@ fn probe(camera: &Camera, viewport: Rect, p: Pos2) -> Probe<'_> {
     }
 }
 
+/// The search box under way (SRCH-001..SRCH-004).
+#[derive(Default)]
+struct Search {
+    query: String,
+    /// The highlighted row.
+    selected: usize,
+    /// The frame the box was opened, which focuses it once.
+    fresh: bool,
+}
+
 pub struct App {
     pub camera: Camera,
     pub tool: Tool,
@@ -313,6 +339,8 @@ pub struct App {
     transition: Option<(Camera, Camera, f64)>,
     /// Where the active section plane cuts the faces drawn (SCN-007).
     cut: Vec<[DVec3; 2]>,
+    /// The search box, open with Shift+S (SRCH-001); `None` when closed.
+    search: Option<Search>,
     /// What the next file dialog answers in tests.
     #[cfg(test)]
     picked: Option<PathBuf>,
@@ -368,6 +396,7 @@ impl Default for App {
             scene: None,
             transition: None,
             cut: Vec::new(),
+            search: None,
             #[cfg(test)]
             picked: None,
         };
@@ -430,6 +459,41 @@ pub fn hint(tool: Tool) -> &'static str {
 
 fn find(name: &str) -> Button {
     TOOLBAR.iter().flat_map(|row| row.iter()).copied().find(|b| b.1 == name).expect("tool in TOOLBAR")
+}
+
+/// The tools and commands search lists, in list order: every toolbar tool whose action exists,
+/// then the fixed commands (SRCH-002). Exit and tools not built yet are not listed.
+fn commands() -> Vec<(&'static str, Command)> {
+    TOOLBAR
+        .iter()
+        .flat_map(|row| row.iter())
+        .filter_map(|&(_, name, _, action)| action.map(|a| (name, Command::Run(a))))
+        .chain([
+            ("New", Command::New),
+            ("Open...", Command::Open),
+            ("Save", Command::Save),
+            ("Save As...", Command::SaveAs),
+            ("Import...", Command::Import),
+            ("Undo", Command::Undo),
+            ("Redo", Command::Redo),
+            ("Select All", Command::SelectAll),
+            ("Select None", Command::SelectNone),
+            ("Delete", Command::Delete),
+        ])
+        .collect()
+}
+
+/// The rows search shows for `query`: names containing it, those starting with it first, at most
+/// 8 rows (SRCH-002). An empty query lists nothing.
+fn matches(query: &str) -> Vec<(&'static str, Command)> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let q = query.to_lowercase();
+    let mut out: Vec<(&'static str, Command)> = commands().into_iter().filter(|(name, _)| name.to_lowercase().contains(&q)).collect();
+    out.sort_by_key(|(name, _)| !name.to_lowercase().starts_with(&q));
+    out.truncate(8);
+    out
 }
 
 impl App {
@@ -1219,6 +1283,23 @@ impl App {
         }
     }
 
+    /// Runs the command a search row names, as its menu item or shortcut does (SRCH-003).
+    fn run_command(&mut self, c: Command) {
+        match c {
+            Command::Run(a) => self.run(a),
+            Command::New => self.request(Then::New),
+            Command::Open => self.open(),
+            Command::Save => self.save(),
+            Command::SaveAs => self.save_as(),
+            Command::Import => self.import(),
+            Command::Undo => self.undo(false),
+            Command::Redo => self.undo(true),
+            Command::SelectAll => self.select_all(),
+            Command::SelectNone => self.selection.clear(),
+            Command::Delete => self.erase_selection(),
+        }
+    }
+
     fn set_view(&mut self, view: StandardView) {
         self.remember();
         self.camera.set_view(view);
@@ -1282,6 +1363,7 @@ impl App {
         egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui));
         self.naming_dialog(ui.ctx());
         self.file_dialog(ui.ctx());
+        self.search_box(ui.ctx());
     }
 
     /// The Outliner: each group and component indented under the one holding it; a click selects it (GRP-011).
@@ -1320,6 +1402,76 @@ impl App {
             self.make(name, false);
         } else if open {
             self.naming = Some(name);
+        }
+    }
+
+    /// The search box: type to list tools and commands, Enter or a click runs one, Esc closes
+    /// (SRCH-001..SRCH-004). While it is open its keys stay in the box: egui wants keyboard input,
+    /// so `shortcuts` takes no keys.
+    fn search_box(&mut self, ctx: &egui::Context) {
+        if self.search.is_none() || self.ask.is_some() {
+            return;
+        }
+        let mut picked = None;
+        let mut closed = false;
+        egui::Window::new("search")
+            .title_bar(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_TOP, [0.0, 48.0])
+            .show(ctx, |ui| {
+                let s = self.search.as_mut().expect("the box is open");
+                let edit = ui.add(egui::TextEdit::singleline(&mut s.query).hint_text("Search tools and commands").desired_width(280.0));
+                let opened = s.fresh;
+                if s.fresh {
+                    edit.request_focus();
+                    s.fresh = false;
+                }
+                if edit.changed() {
+                    s.selected = 0;
+                }
+                // Shift+S closes the box again (SRCH-001). The box holds the focus, so `shortcuts`
+                // takes no keys while it is open; the frame it opened on does not close it.
+                if !opened && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::S, pressed: true, repeat: false, modifiers: m, .. } if m.shift))) {
+                    closed = true;
+                }
+                let rows = matches(&s.query);
+                let (up, down, enter, esc) = ui.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown), i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+                if up && s.selected > 0 {
+                    s.selected -= 1;
+                }
+                if down && !rows.is_empty() {
+                    s.selected = (s.selected + 1).min(rows.len() - 1);
+                }
+                if rows.is_empty() && !s.query.is_empty() {
+                    ui.add_enabled(false, egui::Button::new("No match"));
+                }
+                for (i, (name, cmd)) in rows.iter().enumerate() {
+                    let key = match cmd {
+                        Command::Run(_) => find(name).2,
+                        _ => "",
+                    };
+                    let clicked = ui.horizontal(|ui| {
+                        let clicked = ui.selectable_label(i == s.selected, *name).clicked();
+                        if !key.is_empty() {
+                            ui.label(egui::RichText::new(key).weak());
+                        }
+                        clicked
+                    });
+                    if clicked.inner {
+                        picked = Some(*cmd);
+                    }
+                }
+                if enter && !rows.is_empty() {
+                    picked = Some(rows[s.selected.min(rows.len() - 1)].1);
+                }
+                closed |= esc;
+            });
+        if closed {
+            self.search = None;
+        }
+        if let Some(c) = picked {
+            self.search = None;
+            self.run_command(c);
         }
     }
 
@@ -1370,7 +1522,8 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() || self.ask.is_some() || self.opening() {
+        // While the search box is open its keys stay in it, whether it holds the focus or not (SRCH-004).
+        if ctx.egui_wants_keyboard_input() || self.ask.is_some() || self.opening() || self.search.is_some() {
             return;
         }
         let events = ctx.input(|i| i.events.clone());
@@ -1418,6 +1571,12 @@ impl App {
                         Key::T if m.command => self.selection.clear(),
                         Key::Delete => self.erase_selection(),
                         Key::Backspace if cfg!(target_os = "macos") => self.erase_selection(),
+                        // Shift+S opens search (SRCH-001); search_box closes it again. The same
+                        // press also delivers a Text event, which the new box would swallow.
+                        Key::S if m.shift && !m.command && !m.alt && !repeat => {
+                            self.search = Some(Search { fresh: true, ..Default::default() });
+                            ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_))));
+                        }
                         _ if m.ctrl || m.command || m.alt => {}
                         // Line, Arc and 2 Point Arc lock directions with the arrows (modeler-ux.md, Tools).
                         // Rotate's arrows lock the protractor's plane; again, they free it (XFORM-008).
@@ -4031,6 +4190,97 @@ mod tests {
         settle(&mut h);
         assert_eq!(h.app.saved_label, "Imported plan.dxf: 1 layer, unitless, read as millimetres, skipped 1 TEXT", "{}", h.app.saved_label);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // SRCH-002
+    #[test]
+    fn srch_002_matching() {
+        let rows = matches("pu");
+        assert_eq!(rows[0].0, "Push/Pull");
+        assert_eq!(matches("PUSH"), rows, "matching is case-insensitive");
+        assert!(matches("").is_empty(), "an empty query lists nothing");
+        assert!(matches("zzz").is_empty());
+        assert!(matches("exit").is_empty(), "Exit is not listed");
+        // Every toolbar tool is listed exactly when its action exists.
+        for &(_, name, _, action) in TOOLBAR.iter().flat_map(|r| r.iter()) {
+            assert_eq!(action.is_some(), commands().iter().any(|(n, _)| *n == name), "{name}");
+        }
+    }
+
+    // SRCH-001, SRCH-003
+    #[test]
+    fn srch_001_srch_003_shift_s_opens_and_enter_runs() {
+        let mut h = Harness::new();
+        h.key(Key::S, Modifiers::SHIFT);
+        assert!(h.app.search.is_some());
+        h.frame(vec![]);
+        h.frame(vec![Event::Text("push".into())]);
+        assert_eq!(h.app.search.as_ref().unwrap().query, "push");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(h.app.tool, Tool::PushPull);
+        assert!(h.app.search.is_none());
+        // Shift+S again opens, and again closes.
+        h.key(Key::S, Modifiers::SHIFT);
+        assert!(h.app.search.is_some());
+        h.key(Key::S, Modifiers::SHIFT);
+        assert!(h.app.search.is_none());
+    }
+
+    // SRCH-001
+    #[test]
+    fn srch_001_esc_closes_and_changes_nothing() {
+        let mut h = Harness::new();
+        h.key(Key::S, Modifiers::SHIFT);
+        h.frame(vec![]);
+        assert!(h.app.search.is_some());
+        h.key(Key::Escape, Modifiers::NONE);
+        assert!(h.app.search.is_none());
+        assert_eq!(h.app.tool, Tool::Select, "Esc changes nothing");
+    }
+
+    // SRCH-003
+    #[test]
+    fn srch_003_undo_runs_undo() {
+        let mut h = Harness::new();
+        ground_rect(&mut h, &[]);
+        h.key(Key::L, Modifiers::NONE);
+        h.click_at(DVec3::new(200.0, 400.0, 0.0));
+        h.click_at(DVec3::new(600.0, 400.0, 0.0));
+        assert_eq!(h.app.steps.names(), (Some("Line"), None));
+        h.key(Key::S, Modifiers::SHIFT);
+        h.frame(vec![]);
+        h.frame(vec![Event::Text("undo".into())]);
+        h.key(Key::Enter, Modifiers::NONE);
+        assert!(h.app.search.is_none());
+        assert_eq!(h.app.steps.names(), (None, Some("Line")));
+        assert!(!near(&h, DVec3::new(600.0, 400.0, 0.0)), "the edge is undone");
+    }
+
+    // SRCH-003
+    #[test]
+    fn srch_003_a_click_runs_the_row() {
+        let mut h = Harness::new();
+        h.key(Key::S, Modifiers::SHIFT);
+        h.frame(vec![]);
+        h.frame(vec![Event::Text("push".into())]);
+        // The first row, "Push/Pull", under the box anchored at the top centre.
+        let pos = Pos2::new(587.0, 96.0);
+        h.button(PointerButton::Primary, pos, true);
+        h.button(PointerButton::Primary, pos, false);
+        assert_eq!(h.app.tool, Tool::PushPull);
+        assert!(h.app.search.is_none());
+    }
+
+    // SRCH-004
+    #[test]
+    fn srch_004_keys_stay_in_the_box() {
+        let mut h = Harness::new();
+        h.key(Key::S, Modifiers::SHIFT);
+        h.frame(vec![]);
+        assert!(h.app.search.is_some());
+        h.key(Key::L, Modifiers::NONE);
+        assert_eq!(h.app.tool, Tool::Select, "the box keeps the keys");
+        assert!(h.app.search.is_some());
     }
 
     // FILE-003
