@@ -1,10 +1,10 @@
 ---
 id: TASK-26
 title: Search for tools and commands (Shift+S)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-19T21:49:00Z'
-updated_date: '2026-12-19T22:01:00Z'
+updated_date: '2026-12-20T03:25:00Z'
 labels:
   - feat
 dependencies:
