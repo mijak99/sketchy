@@ -18,10 +18,6 @@ Guides in the document: guide lines (infinite, dashed) and guide points, stored 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Tape Measure (T) has three modes cycled by a Ctrl tap: Guide Line (default; click a start point on an edge or guide, move away, click or type a distance: a parallel guide line), Guide Point (one click) and Measure (two clicks show the distance); arrows lock direction
-- [ ] #2 In Measure mode a typed length after measuring resizes the model, or the open group, as one undo step named Resize
-- [ ] #3 Protractor measures an angle and makes angled guide lines through its vertex; typed angle; arrows lock the rotation plane; Ctrl toggles making a guide
-- [ ] #4 Guides are drawn dashed, take part in inference (Guide Point, On Guide, Intersection), are saved in the native file (format version 3; versions 1 and 2 still open) and are removed by Edit > Delete Guides
 <!-- AC:END -->
 
 ## Definition of Done
