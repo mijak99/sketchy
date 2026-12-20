@@ -4,7 +4,7 @@ title: 'Imported DXF faces cannot be pushed up: open the layer group from the Ou
 status: In Progress
 assignee: []
 created_date: '2026-12-20T12:31:00Z'
-updated_date: '2026-12-20T13:33:00Z'
+updated_date: '2026-12-20T13:36:00Z'
 labels:
   - fix
 dependencies:
@@ -21,9 +21,9 @@ Fix: keep the layer structure (DXF-002, DXF-006 stay), make the layer one gestur
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Double-clicking an Outliner row opens that group or component for editing
-- [ ] #2 An app test imports a closed outline on layer CUT, opens its layer group and Push/Pulls the face into a solid
-- [ ] #3 Specs (GRP-011, DXF-006) and meshar-interop.md say how to reach a layer's faces
+- [x] #1 Double-clicking an Outliner row opens that group or component for editing
+- [x] #2 An app test imports a closed outline on layer CUT, opens its layer group and Push/Pulls the face into a solid
+- [x] #3 Specs (GRP-011, DXF-006) and meshar-interop.md say how to reach a layer's faces
 <!-- AC:END -->
 
 ## Definition of Done
