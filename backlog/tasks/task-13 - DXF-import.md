@@ -1,10 +1,10 @@
 ---
 id: TASK-13
 title: DXF import
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-17T22:35:00Z'
-updated_date: '2026-12-19T22:56:00Z'
+updated_date: '2026-12-20T03:22:00Z'
 labels:
   - feat
 dependencies:
@@ -20,10 +20,10 @@ DXF import per meshar-interop.md: LINE, LWPOLYLINE, ARC, CIRCLE, TEXT; units fro
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 meshar plan.dxf imports with its layers as tags and PHOTO_LINES hidden
-- [ ] #2 Wall outline forms faces ready to push up
-- [ ] #3 Entities other than LINE, LWPOLYLINE, ARC, CIRCLE are skipped and counted by type in the status bar
-- [ ] #4 One undo step named Import; a bad file changes nothing and names the reason
+- [x] #1 meshar plan.dxf imports with its layers as tags and PHOTO_LINES hidden
+- [x] #2 Wall outline forms faces ready to push up
+- [x] #3 Entities other than LINE, LWPOLYLINE, ARC, CIRCLE are skipped and counted by type in the status bar
+- [x] #4 One undo step named Import; a bad file changes nothing and names the reason
 <!-- AC:END -->
 
 ## Definition of Done
@@ -94,3 +94,9 @@ Step 5. Verify and finish: cargo build; cargo test; cargo clippy --all-targets -
 <!-- SECTION:NOTES:BEGIN -->
 Triage: feat (label already set). Spec required (new docs/specs/dxf-import.md, DXF-001..010; GLTF-001 reworded). ADR required (0010, dxf crate, a new dependency). Risk: ambiguity low, impact radius low (new module, one change in the import job), reversibility easy, UI impact adjust (File > Import... also takes .dxf; no new screen). TEXT import is deferred to the Text tool (TASK-23).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+File > Import... reads .dxf via the dxf crate (ADR 0010): LINE, LWPOLYLINE, ARC and CIRCLE draw into one sub-group per layer under a drawing group named after the file, scaled from the file's units (unitless read as millimetres, stated in the status bar), each layer tagged with its name and visibility; other entities are skipped and counted by type. One undo step named Import; tags stay after undo. Independent review: no blockers; all three should-fix and four nit findings fixed (bulge-sign test, draw-order tag test, tag-after-undo assertion, fixture group code 21, design wording for frozen layers, full status-bar label test, TASK-23 note dedup). AC #1 is proven with a fixture mimicking meshar's layers (CUT visible, PHOTO_LINES off) because no real plan.dxf is in the repo — ask the user to import a real one and confirm. Known ceiling: the dxf crate 0.6.2 exposes no frozen-layer flag, so a frozen layer reads visible (ADR 0010); TEXT is skipped until the Text tool exists (TASK-23 note).
+<!-- SECTION:FINAL_SUMMARY:END -->
