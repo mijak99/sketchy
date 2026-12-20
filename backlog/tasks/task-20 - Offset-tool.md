@@ -1,10 +1,10 @@
 ---
 id: TASK-20
 title: Offset tool
-status: To Do
+status: Review
 assignee: []
 created_date: '2026-12-19T21:49:00Z'
-updated_date: '2026-12-19T22:02:00Z'
+updated_date: '2026-12-20T11:17:00Z'
 labels:
   - feat
 dependencies:
@@ -20,9 +20,9 @@ Offset (F): offset a face's edges, or selected coplanar edges, by a dragged or t
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Offsetting a face creates an inner or outer loop at the dragged or typed distance
-- [ ] #2 Distance follows the cursor or is typed (positive outward), one undo step named Offset
-- [ ] #3 A collapsing, spiking or self-crossing offset is refused with a message and changes nothing
+- [x] #1 Offsetting a face creates an inner or outer loop at the dragged or typed distance
+- [x] #2 Distance follows the cursor or is typed (positive outward), one undo step named Offset
+- [x] #3 A collapsing, spiking or self-crossing offset is refused with a message and changes nothing
 <!-- AC:END -->
 
 ## Definition of Done
@@ -61,4 +61,12 @@ Step 4. Verify and finish: cargo build; cargo test; cargo clippy --all-targets -
 Triage: feat (label set). Spec required (new docs/specs file, see the plan). No ADR. Risk: ambiguity low, impact radius low (new core module and tool), reversibility easy, UI impact new (a tool). Alt overlap is not built, see the plan.
 
 Acceptance criteria changed from the original: Alt overlap (modeler-ux.md) is not built here; it needs its own ticket.
+
+Test notes: the app tests press near an edge, not the face centre, because the distance is measured from the nearest edge's start along its left direction and a centre press ties between opposite edges; egui decides drag versus click by a 6 px move, so a stationary press and release does not commit and the refusal test drags onto the edge's line instead. Follow-up candidates from review, kept deliberately: a typed redo commits as a new undo step rather than amending the last one in the same step as Push/Pull does (PUSH-008); starting a new offset does not clear the last one, so Esc then typing re-applies the previous face (matches OFFS-005); an extreme inward offset of a holed face can invert nesting without a refusal, since the plan's refusal list is exhaustive. The crossing scan is O(n^2), with a ponytail comment in crates/core/src/offset.rs.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Offset (F) offsets a face's loops by a dragged or typed distance: a press on a face remembers its nearest loop edge, the cursor's point on the face's plane sets the distance (positive outward, negative inward), a click commits one undo step named Offset, and typed values commit at once (OFFS-001..005, docs/specs/offset.md). Core adds Mesh::offset_loops and Mesh::offset with mitre points and the four refusals; the app tool mirrors PushPullTool and is wired everywhere PushPull is. Alt overlap is not built; modeler-ux.md keeps the row's Alt text as the target. Review: no blockers; one should-fix fixed by adding a crossing test (an off-centre hole whose grown loop crosses the shrunk outer loop); three nits kept as deliberate and listed in the notes. Verified: cargo test green, clippy clean, devkit check clean. Ran the app: drew a rectangle, pressed F, dragged inward and clicked - the offset committed and Measurements showed the dragged distance - then pulled a face up with Push/Pull.
+<!-- SECTION:FINAL_SUMMARY:END -->
