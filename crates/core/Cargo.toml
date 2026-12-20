@@ -4,6 +4,7 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+dxf = "0.6"
 earcut = "0.4"
 glam = { version = "0.34", features = ["serde"] }
 gltf = { version = "1", default-features = false, features = ["names", "utils"] }

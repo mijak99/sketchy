@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
+use sketchy_core::dxf_import;
 use sketchy_core::file::{self, EXTENSION};
 use sketchy_core::gltf_import::{self, Imported};
 use sketchy_core::model::{Model, ROOT};
@@ -43,8 +44,14 @@ pub enum Ask {
 pub enum Job {
     Save { thread: JoinHandle<std::io::Result<()>>, path: PathBuf, edits: u64, autosave: bool },
     Open { thread: JoinHandle<Result<Model, String>>, path: PathBuf, recovered: bool },
-    /// A glTF binary being read for File > Import... (GLTF-001).
-    Import { thread: JoinHandle<Result<Imported, String>>, path: PathBuf },
+    /// A glTF binary or DXF drawing being read for File > Import... (GLTF-001, DXF-001).
+    Import { thread: JoinHandle<Result<Loaded, String>>, path: PathBuf },
+}
+
+/// What an import file read holds, by the file's extension (DXF-001).
+pub(super) enum Loaded {
+    Gltf(Imported),
+    Dxf(dxf_import::Imported),
 }
 
 fn name_of(path: Option<&Path>) -> String {
@@ -187,26 +194,54 @@ impl App {
         }
     }
 
-    /// File > Import...: picks a glTF binary and reads it on another thread (GLTF-001).
+    /// File > Import...: picks a glTF binary or a DXF drawing and reads it on another thread (GLTF-001, DXF-001).
     pub fn import(&mut self) {
         let Some(path) = self.pick_import() else { return };
         self.wait();
         let from = path.clone();
-        let thread = thread::spawn(move || gltf_import::import(&fs::read(&from).map_err(|e| e.to_string())?));
+        let dxf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dxf"));
+        let thread = thread::spawn(move || {
+            let bytes = fs::read(&from).map_err(|e| e.to_string())?;
+            if dxf {
+                let name = Path::new(&from).file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned());
+                dxf_import::import(&bytes, &name).map(Loaded::Dxf)
+            } else {
+                gltf_import::import(&bytes).map(Loaded::Gltf)
+            }
+        });
         self.job = Some(Job::Import { thread, path });
     }
 
-    /// Adds what a file read holds to the top level, as one undo step (GLTF-001, GLTF-006).
-    fn add_imported(&mut self, imported: Imported) {
+    /// Adds what a file read holds to the top level, as one undo step (GLTF-001, GLTF-006, DXF-010).
+    fn add_imported(&mut self, loaded: Loaded, path: &Path) {
         self.cancel();
         self.steps.commit("Import", self.model.snapshot(&[ROOT]));
-        let (groups, skipped) = (imported.groups.len(), imported.skipped);
-        imported.add_to(&mut self.model);
-        self.edits += 1;
-        self.load();
-        self.saved_label = format!("Imported {groups} group{}", if groups == 1 { "" } else { "s" });
-        if skipped > 0 {
-            self.saved_label += &format!(", skipped {skipped} mesh primitive{} that {} not triangles", if skipped == 1 { "" } else { "s" }, if skipped == 1 { "is" } else { "are" });
+        match loaded {
+            Loaded::Gltf(imported) => {
+                let (groups, skipped) = (imported.groups.len(), imported.skipped);
+                imported.add_to(&mut self.model);
+                self.edits += 1;
+                self.load();
+                self.saved_label = format!("Imported {groups} group{}", if groups == 1 { "" } else { "s" });
+                if skipped > 0 {
+                    self.saved_label += &format!(", skipped {skipped} mesh primitive{} that {} not triangles", if skipped == 1 { "" } else { "s" }, if skipped == 1 { "is" } else { "are" });
+                }
+            }
+            Loaded::Dxf(imported) => {
+                let (layers, unitless) = (imported.layers.len(), imported.unitless);
+                let skipped: Vec<(String, usize)> = imported.skipped.iter().map(|(k, v)| (k.clone(), *v)).collect();
+                let name = name_of(Some(path));
+                imported.add_to(&mut self.model);
+                self.edits += 1;
+                self.load();
+                self.saved_label = format!("Imported {name}: {layers} layer{}", if layers == 1 { "" } else { "s" });
+                if unitless {
+                    self.saved_label += ", unitless, read as millimetres";
+                }
+                for (kind, count) in skipped {
+                    self.saved_label += &format!(", skipped {count} {kind}");
+                }
+            }
         }
     }
 
@@ -230,10 +265,10 @@ impl App {
         self.picked.take()
     }
 
-    /// The glTF binary the Import dialog returns (ADR 0006); tests answer in `picked`.
+    /// The glTF binary or DXF drawing the Import dialog returns (ADR 0006, DXF-001); tests answer in `picked`.
     #[cfg(not(test))]
     fn pick_import(&mut self) -> Option<PathBuf> {
-        let mut dialog = rfd::FileDialog::new().add_filter("glTF binary", &["glb"]);
+        let mut dialog = rfd::FileDialog::new().add_filter("glTF binary", &["glb"]).add_filter("DXF drawing", &["dxf"]);
         if let Some(dir) = self.file.as_deref().and_then(Path::parent) {
             dialog = dialog.set_directory(dir);
         }
@@ -290,7 +325,7 @@ impl App {
                 Err(e) => self.ask = Some(Ask::Failed(format!("Could not save \"{}\": {e}", name_of(Some(&path))))),
             },
             Job::Import { thread, path } => match thread.join().expect("reading a file does not panic") {
-                Ok(imported) => self.add_imported(imported),
+                Ok(loaded) => self.add_imported(loaded, &path),
                 Err(e) => self.ask = Some(Ask::Failed(format!("Could not import \"{}\": {e}", name_of(Some(&path))))),
             },
             Job::Open { thread, path, recovered } => match thread.join().expect("reading a file does not panic") {

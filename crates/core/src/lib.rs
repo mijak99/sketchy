@@ -2,6 +2,7 @@
 
 pub mod bvh;
 pub mod camera;
+pub mod dxf_import;
 pub mod file;
 pub mod gltf_import;
 pub mod inference;

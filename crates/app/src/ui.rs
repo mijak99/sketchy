@@ -3965,6 +3965,74 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A DXF drawing in millimetres: one LINE from (0, 0) to (1000, 0) on layer WALLS.
+    fn walls_dxf() -> &'static str {
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n8\nWALLS\n10\n0.0\n20\n0.0\n11\n1000.0\n21\n0.0\n0\nENDSEC\n0\nEOF\n"
+    }
+
+    /// A unitless DXF drawing: one LINE on WALLS and one skipped TEXT on LABELS.
+    fn unitless_dxf() -> &'static str {
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n8\nWALLS\n10\n0.0\n20\n0.0\n11\n1000.0\n21\n0.0\n0\nTEXT\n8\nLABELS\n100\nAcDbText\n10\n0.0\n20\n0.0\n40\n100.0\n1\nNOT TO SCALE\n0\nENDSEC\n0\nEOF\n"
+    }
+
+    // DXF-001, DXF-010
+    #[test]
+    fn dxf_001_dxf_010_import_adds_the_drawing_as_one_undo_step() {
+        let dir = temp_dir("import-dxf");
+        let path = dir.join("plan.dxf");
+        std::fs::write(&path, walls_dxf()).unwrap();
+        let mut h = Harness::new();
+        h.app.picked = Some(path.clone());
+        h.app.import();
+        assert!(matches!(h.app.job, Some(Job::Import { .. })), "read on another thread");
+        settle(&mut h);
+        let root = &h.app.model.defs[ROOT];
+        assert_eq!(root.instances.len(), 1);
+        let def = &h.app.model.defs[root.instances[0].def];
+        assert!(def.group && def.name == "plan", "{}", def.name);
+        assert_eq!(def.instances.len(), 1);
+        let layer = &h.app.model.defs[def.instances[0].def];
+        assert!(layer.group && layer.name == "WALLS" && layer.mesh.edges().len() == 1);
+        let tag = h.app.model.tags.iter().find(|t| t.name == "WALLS").expect("a tag per layer");
+        assert!(tag.visible);
+        assert!(h.app.modified() && h.app.saved_label == "Imported plan.dxf: 1 layer", "{}", h.app.saved_label);
+        assert_eq!(h.app.steps.names(), (Some("Import"), None));
+
+        // One undo step removes the drawing, and redo brings it back; the tags stay.
+        h.app.undo(false);
+        assert!(h.app.model.defs[ROOT].instances.is_empty());
+        assert!(h.app.model.tags.iter().any(|t| t.name == "WALLS"), "the tag stays after an undo");
+        h.app.undo(true);
+        assert_eq!(h.app.model.defs[ROOT].instances.len(), 1);
+
+        // A file that cannot import changes nothing and says why.
+        let before = h.app.model.clone();
+        std::fs::write(&path, b"not a drawing").unwrap();
+        h.app.picked = Some(path.clone());
+        h.app.import();
+        settle(&mut h);
+        match &h.app.ask {
+            Some(Ask::Failed(m)) => assert!(m.starts_with("Could not import \"plan.dxf\": not a DXF drawing"), "{m}"),
+            _ => panic!("{:?}", h.app.ask),
+        }
+        assert_eq!((h.app.model.clone(), h.app.steps.names()), (before, (Some("Import"), None)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // DXF-003, DXF-008
+    #[test]
+    fn dxf_003_dxf_008_the_label_names_the_file_and_counts_skips() {
+        let dir = temp_dir("import-label");
+        let path = dir.join("plan.dxf");
+        std::fs::write(&path, unitless_dxf()).unwrap();
+        let mut h = Harness::new();
+        h.app.picked = Some(path.clone());
+        h.app.import();
+        settle(&mut h);
+        assert_eq!(h.app.saved_label, "Imported plan.dxf: 1 layer, unitless, read as millimetres, skipped 1 TEXT", "{}", h.app.saved_label);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     // FILE-003
     #[test]
     fn file_003_unsaved_changes_ask_first() {

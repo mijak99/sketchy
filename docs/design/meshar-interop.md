@@ -22,10 +22,14 @@ Any other glTF imports as one group per node, and is editable. Both come in at t
 meshar's drawings are DXF R2010 in metres: `plan.dxf` and one `wall_NN.dxf` elevation per wall. sketchy reads LINE, LWPOLYLINE, ARC, CIRCLE and TEXT entities from any DXF, in the units its header declares.
 
 - The drawing comes in as one group on the ground plane at the origin, holding one sub-group per DXF layer so that layers never merge or split each other's edges and faces, ready to place with Move and Rotate. An elevation is rotated upright by the user, like any other drawing.
-- Each layer's sub-group carries a tag of the layer's name and visibility, so meshar's CUT, VISIBLE, WINDOWS, DOORS, STAIRS, LABELS and ORTHO_FRAME layers show and hide separately, and PHOTO_LINES arrives hidden as meshar writes it.
+- Each layer's sub-group carries a tag of the layer's name and visibility, so meshar's CUT, VISIBLE, WINDOWS, DOORS, STAIRS, LABELS and ORTHO_FRAME layers show and hide separately, and PHOTO_LINES arrives hidden when meshar turns its layer off; the DXF reader does not expose the frozen flag, so a frozen layer reads visible ([ADR 0010](../adr/0010-dxf-crate.md)).
 - Lines that close a coplanar loop form faces, as if drawn with the Line tool, so a plan's wall outline is ready to push up.
-- TEXT becomes text labels, so a NOT TO SCALE mark stays visible.
+- TEXT is skipped until text labels exist; once the Text tool has landed, TEXT imports as labels, so a NOT TO SCALE mark stays visible.
 - Other entity types, such as IMAGE (meshar's orthophoto on ORTHO), MTEXT, INSERT, SPLINE and ELLIPSE, are skipped, and the status bar reports how many of each.
+
+### How a drawing becomes groups
+
+`sketchy_core::dxf_import::import` reads a DXF with the `dxf` crate ([ADR 0010](../adr/0010-dxf-crate.md)) and returns the layers and skipped entities, so it is tested without a window. Each entity draws into its layer's mesh with `Mesh::add_edge` and `Mesh::add_polyline`, scaled from the file's units to millimetres, so a closed coplanar loop forms a face as drawing it by hand would; each layer keeps its own mesh, so layers never share edges or faces. The app shell reads the file on a background thread like a document ([document-files.md](../specs/document-files.md)) and adds the drawing group and its sub-groups as one undo step.
 
 ## DXF export
 

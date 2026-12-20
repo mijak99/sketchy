@@ -12,7 +12,7 @@ A glTF binary (`.glb`) holds nodes, some of which hold a triangle mesh. The impo
 
 ### GLTF-001: Import command
 Status: approved
-The File menu SHALL hold Import... below Save As..., showing the system's file dialog for glTF binaries. The file picked SHALL be read on another thread with a progress bar and its name in the status bar, and its groups SHALL then be placed at the origin of the model's top level, whatever group is open for editing. Cancelling the dialog SHALL change nothing.
+The File menu SHALL hold Import... below Save As..., showing the system's file dialog for glTF binaries and DXF drawings (DXF-001). The file picked SHALL be read on another thread with a progress bar and its name in the status bar, and its groups SHALL then be placed at the origin of the model's top level, whatever group is open for editing. Cancelling the dialog SHALL change nothing.
 
 ### GLTF-002: One group per mesh node
 Status: approved
