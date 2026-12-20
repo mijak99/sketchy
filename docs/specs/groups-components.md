@@ -63,7 +63,12 @@ The inference engine SHALL snap to the endpoints, midpoints, edges and faces of 
 
 ### GRP-011: Outliner
 Status: approved
-The Outliner panel SHALL list every group and component in the model, each indented under the one holding it: a group by its name, a component by its definition's name in angle brackets. A click on a row SHALL open the context holding that instance and select it.
+The Outliner panel SHALL list every group and component in the model, each indented under the one holding it: a group by its name, a component by its definition's name in angle brackets. A click on a row SHALL open the context holding that instance and select it. A double-click on a row SHALL open that group or component for editing, as a double-click in the viewport does (GRP-005).
+
+#### Scenario: Opening a layer from the Outliner
+- GIVEN an imported drawing whose layers are sub-groups of the drawing group
+- WHEN the user double-clicks a layer's row in the Outliner
+- THEN the drawing group and that layer group are open for editing, and the layer's faces are reachable
 
 ### GRP-012: Entity Info
 Status: approved

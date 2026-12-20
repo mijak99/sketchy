@@ -29,7 +29,7 @@ meshar's drawings are DXF R2010 in metres: `plan.dxf` and one `wall_NN.dxf` elev
 
 ### How a drawing becomes groups
 
-`sketchy_core::dxf_import::import` reads a DXF with the `dxf` crate ([ADR 0010](../adr/0010-dxf-crate.md)) and returns the layers and skipped entities, so it is tested without a window. Each entity draws into its layer's mesh with `Mesh::add_edge` and `Mesh::add_polyline`, scaled from the file's units to millimetres, so a closed coplanar loop forms a face as drawing it by hand would; each layer keeps its own mesh, so layers never share edges or faces. The app shell reads the file on a background thread like a document ([document-files.md](../specs/document-files.md)) and adds the drawing group and its sub-groups as one undo step.
+`sketchy_core::dxf_import::import` reads a DXF with the `dxf` crate ([ADR 0010](../adr/0010-dxf-crate.md)) and returns the layers and skipped entities, so it is tested without a window. Each entity draws into its layer's mesh with `Mesh::add_edge` and `Mesh::add_polyline`, scaled from the file's units to millimetres, so a closed coplanar loop forms a face as drawing it by hand would; each layer keeps its own mesh, so layers never share edges or faces. The app shell reads the file on a background thread like a document ([document-files.md](../specs/document-files.md)) and adds the drawing group and its sub-groups as one undo step. To edit a layer, open the drawing group and then the layer group, by double-clicking each in the viewport or its row in the Outliner.
 
 ## DXF export
 

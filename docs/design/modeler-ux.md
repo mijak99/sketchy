@@ -138,7 +138,7 @@ Hovering an edge or point for a moment makes it the reference for parallel, perp
 - Editing one instance of a component changes them all; Make Unique on the context menu splits one off. A copied group goes its own way once opened.
 - Move, Rotate and Scale move a whole group or component, and keep it selected.
 - Explode on the context menu puts a group's or component's contents back in the context holding it.
-- The Outliner lists the nesting of groups and components, a group by its name and a component by its definition's name in angle brackets, and a click selects one.
+- The Outliner lists the nesting of groups and components, a group by its name and a component by its definition's name in angle brackets, and a click selects one. A double-click opens one for editing.
 - Entity Info names the selected group, or the selected component's definition with how many instances it has.
 
 ## Tags, scenes and sections

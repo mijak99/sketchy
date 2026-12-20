@@ -950,6 +950,14 @@ impl App {
         self.selection = Selection::from([Entity::Instance(last)]);
     }
 
+    /// Opens the instance at `path` for editing, as a double-click does (GRP-011, GRP-005).
+    pub fn outliner_enter(&mut self, path: &[usize]) {
+        self.outliner_select(path);
+        if let Some(&last) = path.last() {
+            self.enter(last);
+        }
+    }
+
     /// After a Move, Rotate or Scale, what was selected stays selected where it went, or its copies do (SEL-009).
     fn keep_selection(&mut self, kept: bool) {
         let last = match self.tool {
@@ -1389,15 +1397,19 @@ impl App {
         self.search_box(ui.ctx());
     }
 
-    /// The Outliner: each group and component indented under the one holding it; a click selects it (GRP-011).
+    /// The Outliner: each group and component indented under the one holding it; a click selects it,
+    /// a double-click opens it for editing (GRP-011, GRP-005).
     fn outliner(&mut self, ui: &mut egui::Ui) {
         for (path, name) in self.outline() {
             let (&last, parent) = path.split_last().expect("an instance has a path");
             let selected = parent == self.path.as_slice() && self.selection.contains(&Entity::Instance(last));
             ui.horizontal(|ui| {
                 ui.add_space(16.0 * parent.len() as f32);
-                if ui.selectable_label(selected, name).clicked() {
+                let r = ui.selectable_label(selected, name);
+                if r.clicked() && !r.double_clicked() {
                     self.outliner_select(&path);
+                } else if r.double_clicked() {
+                    self.outliner_enter(&path);
                 }
             });
         }
@@ -4149,6 +4161,17 @@ mod tests {
         assert_eq!((h.app.path.clone(), h.app.selection.clone()), (vec![], Selection::from([Entity::Instance(0)])));
     }
 
+    // GRP-011, GRP-005
+    #[test]
+    fn grp_011_double_click_opens_the_row_for_editing() {
+        let mut h = Harness::new();
+        grouped(&mut h, false);
+        h.app.make("Group".into(), true);
+        h.app.outliner_enter(&[0, 0]);
+        assert_eq!(h.app.path, [0, 0], "double-clicking the nested row opens both contexts");
+        assert_eq!(h.app.work.mesh.faces().len(), 1, "the edit context is the component, ready to edit");
+    }
+
     /// The model in the file at `path`, without the view saved with it (SCN-009).
     fn read(path: &std::path::Path) -> Result<Model, String> {
         sketchy_core::file::read(path).map(|mut m| {
@@ -4305,6 +4328,11 @@ mod tests {
         "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n8\nWALLS\n10\n0.0\n20\n0.0\n11\n1000.0\n21\n0.0\n0\nTEXT\n8\nLABELS\n100\nAcDbText\n10\n0.0\n20\n0.0\n40\n100.0\n1\nNOT TO SCALE\n0\nENDSEC\n0\nEOF\n"
     }
 
+    /// A DXF in millimetres: four LINEs on layer CUT closing a 1000 x 800 rectangle.
+    fn cut_rect_dxf() -> &'static str {
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n8\nCUT\n10\n0.0\n20\n0.0\n11\n1000.0\n21\n0.0\n0\nLINE\n8\nCUT\n10\n1000.0\n20\n0.0\n11\n1000.0\n21\n800.0\n0\nLINE\n8\nCUT\n10\n1000.0\n20\n800.0\n11\n0.0\n21\n800.0\n0\nLINE\n8\nCUT\n10\n0.0\n20\n800.0\n11\n0.0\n21\n0.0\n0\nENDSEC\n0\nEOF\n"
+    }
+
     // DXF-001, DXF-010
     #[test]
     fn dxf_001_dxf_010_import_adds_the_drawing_as_one_undo_step() {
@@ -4360,6 +4388,32 @@ mod tests {
         h.app.import();
         settle(&mut h);
         assert_eq!(h.app.saved_label, "Imported plan.dxf: 1 layer, unitless, read as millimetres, skipped 1 TEXT", "{}", h.app.saved_label);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // DXF-006
+    #[test]
+    fn dxf_006_an_imported_outline_can_be_pushed_up() {
+        let dir = temp_dir("import-push");
+        let path = dir.join("plan.dxf");
+        std::fs::write(&path, cut_rect_dxf()).unwrap();
+        let mut h = Harness::new();
+        h.app.picked = Some(path.clone());
+        h.app.import();
+        settle(&mut h);
+        // Reach the CUT layer's faces by opening the drawing group, then the layer group (GRP-011).
+        h.app.outliner_enter(&[0, 0]);
+        assert_eq!(h.app.path, [0, 0]);
+        assert_eq!(h.app.work.mesh.faces().len(), 1, "the closed outline is one face");
+        // Push/Pull the face into a solid by a typed distance (PUSH-002, PUSH-008).
+        h.app.camera.set_view(StandardView::Top);
+        h.key(Key::P, Modifiers::NONE);
+        h.click_at(DVec3::new(500.0, 400.0, 0.0));
+        h.type_text("3000");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(h.app.work.mesh.faces().len(), 6, "a pulled face is a six-face solid");
+        let (lo, hi) = h.app.work.mesh.bounds().unwrap();
+        assert_eq!(hi.z - lo.z, 3000.0, "pulled 3000 mm");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -49,6 +49,11 @@ An ARC SHALL draw from its start angle to its end angle, in degrees, counter-clo
 Status: approved
 Edges SHALL be drawn with `Mesh::add_polyline`, so a closed coplanar loop forms a face as drawing it with the Line tool does. Layers SHALL never share edges or faces: each layer's entities draw into its own mesh.
 
+#### Scenario: Pulling a wall
+- GIVEN an imported closed outline of lines on layer CUT, which forms one face
+- WHEN the user opens the drawing group, then the CUT group, and pulls its face with Push/Pull
+- THEN the layer's sub-group holds a solid
+
 ### DXF-007: Layers as tags
 Status: approved
 Each layer's sub-group SHALL carry a tag named after the layer. A layer whose name matches an existing tag SHALL reuse that tag and leave its visibility alone; otherwise a tag SHALL be added, visible unless the layer is off.
