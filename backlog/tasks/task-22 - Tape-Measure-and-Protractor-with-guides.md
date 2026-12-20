@@ -7,7 +7,9 @@ created_date: '2026-12-19T21:49:00Z'
 updated_date: '2026-12-20T13:01:00Z'
 labels:
   - feat
-dependencies: []
+dependencies:
+  - TASK-7
+  - TASK-8
 ---
 
 ## Description
