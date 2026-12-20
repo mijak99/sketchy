@@ -1,10 +1,10 @@
 ---
 id: TASK-26
 title: Search for tools and commands (Shift+S)
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-19T21:49:00Z'
-updated_date: '2026-12-20T11:15:00Z'
+updated_date: '2026-12-20T12:24:00Z'
 labels:
   - feat
 dependencies:
