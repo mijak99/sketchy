@@ -1,10 +1,10 @@
 ---
 id: TASK-28
 title: 'Imported DXF faces cannot be pushed up: open the layer group from the Outliner'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-20T12:31:00Z'
-updated_date: '2026-12-20T12:31:00Z'
+updated_date: '2026-12-20T12:39:00Z'
 labels:
   - fix
 dependencies:
