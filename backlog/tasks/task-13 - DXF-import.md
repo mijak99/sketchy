@@ -1,10 +1,10 @@
 ---
 id: TASK-13
 title: DXF import
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-17T22:35:00Z'
-updated_date: '2026-12-20T03:22:00Z'
+updated_date: '2026-12-20T13:09:00Z'
 labels:
   - feat
 dependencies:
