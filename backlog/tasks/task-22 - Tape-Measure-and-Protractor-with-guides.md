@@ -18,6 +18,10 @@ Guides in the document: guide lines (infinite, dashed) and guide points, stored 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
+- [ ] #1 Guide lines and guide points are stored in the definition they were made in, move, scale and explode with it, and are undone with the step that made them
+- [ ] #2 Guides are saved in the native file (format version 3); version 1 and 2 files still open with no guides
+- [ ] #3 Every tool snaps to guides: Guide Point, On Guide, and Intersection with edges; Inference::along gives the direction of the edge or guide under the cursor
+- [ ] #4 Guides are drawn dashed (points as crosses); Edit > Delete Guides, also found by search, removes all of them as one undo step
 <!-- AC:END -->
 
 ## Definition of Done
