@@ -1,10 +1,10 @@
 ---
 id: TASK-20
 title: Offset tool
-status: Review
+status: Done
 assignee: []
 created_date: '2026-12-19T21:49:00Z'
-updated_date: '2026-12-20T11:17:00Z'
+updated_date: '2026-12-20T12:25:00Z'
 labels:
   - feat
 dependencies:
