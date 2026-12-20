@@ -103,6 +103,8 @@ Navigation works in the middle of any tool operation without cancelling it.
 | Eraser | E | Shift hides, Ctrl softens and smooths, Alt unsoftens. Click an edge, or drag over edges to mark them and release to apply; faces are ignored | |
 | Paint Bucket | B | Ctrl paints matching adjacent faces; Shift paints every face in the model that has the same material; Ctrl+Shift does so within the same object; Alt samples | |
 
+Offset does not yet build the Alt overlap its row lists; the tool offsets a face without overlapping the result.
+
 Every drawing tool closes a coplanar loop into a face. Drawing an edge across a face splits it. Pushing a face down onto a parallel face behind it cuts a hole through.
 
 Values are typed straight away, without clicking the Measurements box, and use the document's units unless typed with a suffix (`3m`, `2'6"`). Typing after an operation completes changes that operation.

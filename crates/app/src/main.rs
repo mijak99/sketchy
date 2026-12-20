@@ -3,6 +3,7 @@
 
 mod icons;
 mod line;
+mod offset;
 mod pushpull;
 mod render;
 mod shapes;

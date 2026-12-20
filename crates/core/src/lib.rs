@@ -8,6 +8,7 @@ pub mod gltf_import;
 pub mod inference;
 pub mod mesh;
 pub mod model;
+pub mod offset;
 pub mod pushpull;
 pub mod section;
 pub mod select;

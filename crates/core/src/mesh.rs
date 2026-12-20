@@ -887,7 +887,7 @@ pub(crate) fn inside(p: Coord<f64>, poly: Vec<Coord<f64>>) -> bool {
 
 /// Where segments p and q cross at a point inside both, when their lines are within the tolerance.
 /// The crossing itself is decided exactly, in the coordinate plane most nearly parallel to both.
-fn crossing(p0: DVec3, p1: DVec3, q0: DVec3, q1: DVec3) -> Option<DVec3> {
+pub(crate) fn crossing(p0: DVec3, p1: DVec3, q0: DVec3, q1: DVec3) -> Option<DVec3> {
     let n = (p1 - p0).cross(q1 - q0);
     if n == DVec3::ZERO || (q0 - p0).dot(n.normalize()).abs() > TOLERANCE {
         return None;

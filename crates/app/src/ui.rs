@@ -21,6 +21,7 @@ use document::{Ask, Job};
 pub use document::Then;
 
 use crate::line::{Commit, LineTool};
+use crate::offset::OffsetTool;
 use crate::pushpull::PushPullTool;
 use crate::shapes::{Shape, ShapeTool, Typed};
 use crate::transform::{MoveTool, RotateTool, ScaleTool, grips};
@@ -33,6 +34,7 @@ pub enum Tool {
     Line,
     Shape(Shape),
     PushPull,
+    Offset,
     Move,
     Rotate,
     Scale,
@@ -85,7 +87,7 @@ pub const TOOLBAR: &[&[Button]] = &[
     &[("arc", "Arc", "", Some(Action::Tool(Tool::Shape(Shape::Arc)))), ("two-point-arc", "2 Point Arc", "A", Some(Action::Tool(Tool::Shape(Shape::TwoPointArc))))],
     &[("move", "Move", "M", Some(Action::Tool(Tool::Move))), ("push-pull", "Push/Pull", "P", Some(Action::Tool(Tool::PushPull)))],
     &[("rotate", "Rotate", "Q", Some(Action::Tool(Tool::Rotate))), ("follow-me", "Follow Me", "", None)],
-    &[("scale", "Scale", "S", Some(Action::Tool(Tool::Scale))), ("offset", "Offset", "F", None)],
+    &[("scale", "Scale", "S", Some(Action::Tool(Tool::Scale))), ("offset", "Offset", "F", Some(Action::Tool(Tool::Offset)))],
     &[("tape-measure", "Tape Measure", "T", None), ("dimensions", "Dimensions", "", None)],
     &[("protractor", "Protractor", "", None), ("text", "Text", "", None)],
     &[("axes", "Axes", "", None)],
@@ -292,6 +294,7 @@ pub struct App {
     line: LineTool,
     shape: ShapeTool,
     push: PushPullTool,
+    offset: OffsetTool,
     mover: MoveTool,
     rotate: RotateTool,
     scale: ScaleTool,
@@ -368,6 +371,7 @@ impl Default for App {
             line: LineTool::default(),
             shape: ShapeTool::new(Shape::Rectangle),
             push: PushPullTool::default(),
+            offset: OffsetTool::default(),
             mover: MoveTool::default(),
             rotate: RotateTool::default(),
             scale: ScaleTool::default(),
@@ -436,6 +440,7 @@ pub fn hint(tool: Tool) -> &'static str {
         Tool::Line => "Select start point.",
         Tool::Shape(s) => ShapeTool::new(s).hint(),
         Tool::PushPull => PushPullTool::default().hint(),
+        Tool::Offset => OffsetTool::default().hint(),
         Tool::Move => MoveTool::default().hint(),
         Tool::Rotate => RotateTool::default().hint(),
         Tool::Scale => ScaleTool::default().hint(),
@@ -910,6 +915,7 @@ impl App {
         self.line.start.is_some()
             || !self.shape.clicks().is_empty()
             || self.push.line().is_some()
+            || self.offset.offsetting()
             || self.mover.from().is_some()
             || self.rotate.plane().is_some()
             || self.scale.line().is_some()
@@ -963,6 +969,7 @@ impl App {
         self.line = LineTool::default();
         self.shape.forget();
         self.push.forget();
+        self.offset.forget();
         self.mover.forget();
         self.rotate.forget();
         self.scale.forget();
@@ -1076,6 +1083,7 @@ impl App {
             }
             Tool::Shape(_) => self.shape.hint(),
             Tool::PushPull => self.push.hint(),
+            Tool::Offset => self.offset.hint(),
             Tool::Move => self.mover.hint(),
             Tool::Rotate => self.rotate.hint(),
             Tool::Scale => self.scale.hint(),
@@ -1085,7 +1093,7 @@ impl App {
 
     /// The tool takes values typed into the Measurements box (MEAS-001).
     fn takes_values(&self) -> bool {
-        matches!(self.tool, Tool::Line | Tool::Shape(_) | Tool::PushPull | Tool::Move | Tool::Rotate | Tool::Scale)
+        matches!(self.tool, Tool::Line | Tool::Shape(_) | Tool::PushPull | Tool::Offset | Tool::Move | Tool::Rotate | Tool::Scale)
     }
 
     /// The tool's next point starts from: the line's start, or the shape's last click.
@@ -1187,6 +1195,19 @@ impl App {
             }
             return;
         }
+        if self.tool == Tool::Offset {
+            let result = self.offset.typed(&mut self.work.mesh, &self.typed);
+            match result {
+                Ok(Some(_)) => self.commit("Offset"),
+                Ok(None) => {}
+                Err(e) => self.error = Some(e),
+            }
+            self.typed_bad = !matches!(result, Ok(Some(_)));
+            if !self.typed_bad {
+                self.typed.clear();
+            }
+            return;
+        }
         if let Tool::Shape(s) = self.tool {
             let typed = self.shape.typed(&mut self.work.mesh, &self.typed);
             match typed {
@@ -1224,6 +1245,7 @@ impl App {
         self.line.escape();
         self.shape.escape();
         self.push.escape();
+        self.offset.escape();
         self.mover.escape();
         self.rotate.escape();
         self.scale.escape();
@@ -1250,6 +1272,7 @@ impl App {
                     self.line = LineTool::default();
                     self.push.forget();
                     self.push.copy = false;
+                    self.offset.forget();
                     (self.mover, self.rotate, self.scale) = Default::default();
                     self.error = None;
                     if let Tool::Shape(s) = t {
@@ -1604,6 +1627,7 @@ impl App {
                                 (Key::C, false) => Action::Tool(Tool::Shape(Shape::Circle)),
                                 (Key::A, false) => Action::Tool(Tool::Shape(Shape::TwoPointArc)),
                                 (Key::P, false) => Action::Tool(Tool::PushPull),
+                                (Key::F, false) => Action::Tool(Tool::Offset),
                                 (Key::M, false) => Action::Tool(Tool::Move),
                                 (Key::Q, false) => Action::Tool(Tool::Rotate),
                                 (Key::S, false) => Action::Tool(Tool::Scale),
@@ -1773,6 +1797,8 @@ impl App {
             Tool::Line if !self.typed.is_empty() => ("Length", self.typed.clone()),
             Tool::PushPull if !self.typed.is_empty() => ("Distance", self.typed.clone()),
             Tool::PushPull => ("Distance", format_length(self.push.shown().abs())),
+            Tool::Offset if !self.typed.is_empty() => ("Distance", self.typed.clone()),
+            Tool::Offset => ("Distance", format_length(self.offset.shown())),
             Tool::Move | Tool::Rotate | Tool::Scale => {
                 let (label, value) = match self.tool {
                     Tool::Move => ("Distance", format_length(self.mover.shown())),
@@ -1935,6 +1961,7 @@ impl App {
             Tool::Select | Tool::Lasso => self.select_input(ui, &response, press, latest, mods),
             Tool::Eraser => self.eraser_input(ui, &response, latest, mods),
             Tool::PushPull => self.pushpull_input(ui, &response, latest, time),
+            Tool::Offset => self.offset_input(ui, &response, latest, time),
             Tool::Move => self.move_input(ui, &response, latest, mods, time),
             Tool::Rotate => self.rotate_input(ui, &response, latest, time),
             Tool::Scale => self.scale_input(ui, &response, latest, mods, time),
@@ -2432,6 +2459,51 @@ impl App {
         }
     }
 
+    /// The Offset tool's pointer input: a press on a face starts, the cursor sets the distance,
+    /// and a click commits (OFFS-002).
+    fn offset_input(&mut self, ui: &egui::Ui, response: &egui::Response, pointer: Option<Pos2>, time: f64) {
+        let Some(pos) = pointer.filter(|p| self.viewport.contains(*p)) else { return };
+        let face = match self.entity_at(pos, |_| false) {
+            Some(Entity::Face(f)) => Some(f),
+            _ => None,
+        };
+        let pressed = response.hovered() && ui.input(|i| i.pointer.primary_pressed());
+        let painter = ui.painter();
+        if self.offset.offsetting() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(DWELL));
+            let probe = probe(&self.camera, self.viewport, pos);
+            let inf = self.engine.infer(&placed(&self.model, &self.indexes, &self.placements), &probe, time);
+            // The cursor's point on the face's plane sets the distance (OFFS-002).
+            if let Some((o, n)) = self.offset.plane() {
+                self.offset.hover(self.onto_plane(&inf, pos, o, n));
+            }
+            if pressed || response.drag_stopped_by(PointerButton::Primary) {
+                match self.offset.click(&mut self.work.mesh) {
+                    Ok(Some(_)) => self.commit("Offset"),
+                    Ok(None) => {}
+                    Err(e) => self.error = Some(e),
+                }
+            }
+            self.draw_inference(painter, &inf, pos);
+            if self.inference.as_ref() != Some(&inf) {
+                ui.ctx().request_repaint();
+            }
+            self.inference = Some(inf);
+        } else if let Some(f) = face {
+            if pressed {
+                self.offset.start(&self.work.mesh, f, self.point_under(pos));
+                ui.ctx().request_repaint();
+            }
+            // The face under the cursor is highlighted (OFFS-002).
+            for l in self.work.mesh.face_loops(f) {
+                let points: Option<Vec<Pos2>> = l.iter().chain(&l[..1]).map(|p| self.to_screen(p.0)).collect();
+                if let Some(points) = points {
+                    painter.add(egui::Shape::line(points, Stroke::new(2.0, SELECTED)));
+                }
+            }
+        }
+    }
+
     /// The inference's lines, the segment being drawn, the marker and the tooltip (INF-012).
     fn draw_inference(&self, painter: &egui::Painter, inf: &Inference, cursor: Pos2) {
         let width = if inf.locked { 3.0 } else { 1.5 };
@@ -2454,6 +2526,7 @@ impl App {
         // Instances moving show their edges where they go (GRP-009).
         let segments = match (self.tool, pending) {
             (Tool::PushPull, _) => self.push.preview(&self.work.mesh),
+            (Tool::Offset, _) => self.offset.preview(&self.work.mesh),
             (_, Some((items, t))) => {
                 let mut s = self.work.mesh.transformed_edges(items, &t, copy);
                 s.extend(items.instances.iter().flat_map(|&i| self.instance_edges(i, &t)));
@@ -2533,7 +2606,7 @@ impl App {
 mod tests {
     use super::*;
     use egui::{Event, RawInput, pos2, vec2};
-    use sketchy_core::mesh::Mesh;
+    use sketchy_core::mesh::{FaceId, Mesh};
     use sketchy_core::model::ROOT;
 
     struct Harness {
@@ -3503,8 +3576,106 @@ mod tests {
         assert!(!has_vertex(&h, DVec3::new(0.0, 0.0, 300.0)) && h.app.work.mesh.bounds().unwrap().1.z == 1300.0, "one step");
     }
 
+    // OFFS-001
+    #[test]
+    fn offs_001_f_key_button_menu_hint_and_label() {
+        let mut h = Harness::new();
+        h.key(Key::F, Modifiers::NONE);
+        assert_eq!(h.app.tool, Tool::Offset);
+        assert_eq!(find("Offset").3, Some(Action::Tool(Tool::Offset)));
+        assert!(TOOLS_MENU.contains(&"Offset"));
+        assert_eq!(h.app.hint(), "Select a face to offset.");
+        assert_eq!(h.app.measurement(), ("Distance", "0 mm".to_owned()));
+    }
+
+    // OFFS-002, OFFS-003, UNDO-001
+    #[test]
+    fn offs_002_press_move_click_offsets_inward_as_one_undo_step() {
+        let mut h = Harness::new();
+        ground_rect(&mut h, &[]);
+        let before = h.app.work.mesh.clone();
+        h.key(Key::F, Modifiers::NONE);
+        // Press near the bottom edge, move the cursor in, and the preview shows without changing the model.
+        let (from, to) = (
+            h.app.to_screen(DVec3::new(500.0, 100.0, 0.0)).unwrap(),
+            h.app.to_screen(DVec3::new(450.0, 300.0, 0.0)).unwrap(),
+        );
+        h.button(PointerButton::Primary, from, true);
+        h.frame(vec![Event::PointerMoved(to)]);
+        assert_eq!(h.app.work.mesh, before, "the preview leaves the model alone");
+        assert!(!h.app.offset.preview(&h.app.work.mesh).is_empty());
+        assert!(h.app.measurement().1.contains("-300"), "{}", h.app.measurement().1);
+        // The release commits.
+        h.button(PointerButton::Primary, to, false);
+        assert_eq!(h.app.steps.names(), (Some("Offset"), None));
+        assert_eq!(h.app.work.mesh.faces().len(), 2, "an inner face and a ring");
+        let inner = (0..h.app.work.mesh.faces().len())
+            .map(FaceId)
+            .find(|&f| (area(&h.app.work.mesh, f) - 80_000.0).abs() < 1.0)
+            .expect("the inner face");
+        let face = &h.app.work.mesh.faces()[inner.0];
+        let pos = |e: &sketchy_core::mesh::HalfEdge| h.app.work.mesh.pos(e.from);
+        let lo = face.outer.iter().map(pos).fold(DVec3::splat(f64::MAX), |a, p| a.min(p));
+        let hi = face.outer.iter().map(pos).fold(DVec3::splat(f64::MIN), |a, p| a.max(p));
+        // The cursor's point carries a sub-millimetre float error from the screen round-trip.
+        let close = |a: DVec3, b: DVec3| (a - b).length() < 0.01;
+        assert!(close(lo, DVec3::new(300.0, 300.0, 0.0)) && close(hi, DVec3::new(700.0, 500.0, 0.0)), "offset 300 in from the 1000 x 800 face: {:?} {:?}", lo, hi);
+        // One undo step removes it.
+        h.app.undo(false);
+        assert_eq!(h.app.work.mesh, before, "one step");
+    }
+
+    // OFFS-005
+    #[test]
+    fn offs_005_a_typed_distance_offsets_at_once() {
+        let mut h = Harness::new();
+        ground_rect(&mut h, &[]);
+        let before = h.app.work.mesh.clone();
+        h.key(Key::F, Modifiers::NONE);
+        h.click_at(DVec3::new(500.0, 400.0, 0.0));
+        h.type_text("200");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(h.app.steps.names(), (Some("Offset"), None));
+        // Positive is outward: a face with a hole around the original.
+        assert_eq!(h.app.work.mesh.faces().len(), 2);
+        assert!(h.app.work.mesh.faces().iter().any(|f| !f.holes.is_empty()));
+        h.app.undo(false);
+        assert_eq!(h.app.work.mesh, before);
+    }
+
+    // OFFS-004
+    #[test]
+    fn offs_004_a_refused_offset_shows_the_message() {
+        let mut h = Harness::new();
+        ground_rect(&mut h, &[]);
+        let before = h.app.work.mesh.clone();
+        h.key(Key::F, Modifiers::NONE);
+        // Press near the top edge and drag the cursor onto the edge's line: the distance is within the tolerance.
+        let (from, to) = (
+            h.app.to_screen(DVec3::new(500.0, 700.0, 0.0)).unwrap(),
+            h.app.to_screen(DVec3::new(500.0, 800.0, 0.0)).unwrap(),
+        );
+        h.button(PointerButton::Primary, from, true);
+        h.frame(vec![Event::PointerMoved(to)]);
+        h.button(PointerButton::Primary, to, false);
+        assert_eq!(h.app.hint(), "Nothing to offset");
+        assert_eq!(h.app.work.mesh, before);
+        h.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(h.app.hint(), "Select a face to offset.");
+    }
+
     fn near(h: &Harness, p: DVec3) -> bool {
         h.app.work.mesh.vertices().iter().any(|v| v.pos.distance(p) < 1e-6)
+    }
+
+    fn area(m: &Mesh, f: FaceId) -> f64 {
+        m.triangles(f)
+            .iter()
+            .map(|t| {
+                let [a, b, c] = t.map(|v| m.pos(v));
+                (b - a).cross(c - a).length() / 2.0
+            })
+            .sum()
     }
 
     /// Taps the copy modifier: pressed and released alone.
