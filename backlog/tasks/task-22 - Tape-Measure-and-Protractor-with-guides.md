@@ -20,10 +20,6 @@ Tape Measure (T) and Protractor: measure distances and angles and make guide lin
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Tape Measure measures a distance and, with Ctrl, makes guide lines and guide points; guides snap and infer
-- [ ] #2 A typed length after measuring resizes the model or the open group
-- [ ] #3 Protractor measures an angle and makes angled guides; typed Angle; arrows lock the rotation plane
-- [ ] #4 Guides persist in the native file format
 <!-- AC:END -->
 
 ## Definition of Done
