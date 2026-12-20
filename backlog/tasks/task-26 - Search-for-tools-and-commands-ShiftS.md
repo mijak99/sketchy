@@ -1,10 +1,10 @@
 ---
 id: TASK-26
 title: Search for tools and commands (Shift+S)
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-19T21:49:00Z'
-updated_date: '2026-12-20T03:25:00Z'
+updated_date: '2026-12-20T11:15:00Z'
 labels:
   - feat
 dependencies:
@@ -20,8 +20,8 @@ Search (Shift+S): type a tool or command name, Enter runs it. Split out of TASK-
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Shift+S opens a search box listing matching tools and commands as the user types
-- [ ] #2 Enter runs the chosen item; Esc closes the box
+- [x] #1 Shift+S opens a search box listing matching tools and commands as the user types
+- [x] #2 Enter runs the chosen item; Esc closes the box
 <!-- AC:END -->
 
 ## Definition of Done
@@ -73,3 +73,9 @@ Step 4. Verify and finish: cargo build; cargo test; cargo clippy --all-targets -
 <!-- SECTION:NOTES:BEGIN -->
 Triage: feat (label set). Spec required (new docs/specs file, see the plan). No ADR. Risk: ambiguity low, impact radius low (app shell only), reversibility easy, UI impact new (a search box; no new screen layout beyond it).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Shift+S opens a search box listing matching tools and commands; Enter or a click runs the row; Esc or Shift+S closes it; keys stay in the box while it is open (SRCH-001..004, docs/specs/search.md). Decisions: the box is an egui window anchored top-centre; matching is case-insensitive containment with prefix-first ordering, at most 8 rows; the list is the TOOLBAR entries with an action plus the fixed commands. Review: no blockers; one should-fix and three nits applied (the shortcuts guard for an open box, repeat:false on the close key). Verified: cargo test green, clippy clean, devkit check clean. Ran the app: Shift+S opened the box, typing rect listed Rectangle with its R shortcut, Enter activated it.
+<!-- SECTION:FINAL_SUMMARY:END -->
