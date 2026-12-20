@@ -4,7 +4,7 @@ title: 'Imported DXF faces cannot be pushed up: open the layer group from the Ou
 status: In Progress
 assignee: []
 created_date: '2026-12-20T12:31:00Z'
-updated_date: '2026-12-20T12:39:00Z'
+updated_date: '2026-12-20T13:33:00Z'
 labels:
   - fix
 dependencies:
@@ -58,3 +58,9 @@ Step 4. Verify and finish: cargo build; cargo test; cargo clippy --all-targets -
 
 Ceiling / not done here: real meshar walls are often open (door and window gaps) or doubled-line outlines; whether they close into faces depends on the file, which is not in the repo. If a real file shows walls that do not close, that is a separate ticket against DXF-006.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implemented per plan. ui.rs: new pub fn outliner_enter (outliner_select + enter); Outliner rows select on click and open on double-click (clicked && !double_clicked / else double_clicked). Tests: grp_011_double_click_opens_the_row_for_editing; dxf_006_an_imported_outline_can_be_pushed_up imports a closed 1000x800 CUT rectangle, opens the layer group via outliner_enter, Push/Pulls a typed 3000 to a 6-face solid of exact 3000 mm height - the end-to-end guard TASK-13 AC#2 lacked. Docs: GRP-011 sentence + scenario, DXF-006 Pulling-a-wall scenario, meshar-interop.md reach-a-layer sentence, modeler-ux.md Outliner double-click line (review should-fix). Review: no blockers; nits fixed (PUSH-008 citation, scenario antecedent, exact height equality); egui wiring left untested per review (matches existing outliner test style). Follow-up candidate, pre-existing: DXF-006 text names Mesh::add_polyline but LINE and straight LWPOLYLINE segments are drawn with Mesh::add_edge (add_polyline wraps add_edge, so faces form; wording only). Commit b4c47c6 pushed to origin.
+<!-- SECTION:NOTES:END -->
