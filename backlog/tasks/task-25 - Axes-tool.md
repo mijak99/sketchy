@@ -1,10 +1,10 @@
 ---
 id: TASK-25
 title: Axes tool
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-19T21:49:00Z'
-updated_date: '2026-12-19T22:02:00Z'
+updated_date: '2026-12-22T23:59:00Z'
 labels:
   - feat
 dependencies:
