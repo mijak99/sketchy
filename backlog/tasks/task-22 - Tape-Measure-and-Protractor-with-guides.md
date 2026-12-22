@@ -1,10 +1,10 @@
 ---
 id: TASK-22
 title: 'Guides: storage, file format, inference and drawing'
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-19T21:49:00Z'
-updated_date: '2026-12-22T23:44:00Z'
+updated_date: '2026-12-22T23:51:00Z'
 labels:
   - feat
 dependencies:
@@ -20,10 +20,10 @@ Guides in the document: guide lines (infinite, dashed) and guide points, stored 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Guide lines and guide points are stored in the definition they were made in, move, scale and explode with it, and are undone with the step that made them
-- [ ] #2 Guides are saved in the native file (format version 3); version 1 and 2 files still open with no guides
-- [ ] #3 Every tool snaps to guides: Guide Point, On Guide, and Intersection with edges; Inference::along gives the direction of the edge or guide under the cursor
-- [ ] #4 Guides are drawn dashed (points as crosses); Edit > Delete Guides, also found by search, removes all of them as one undo step
+- [x] #1 Guide lines and guide points are stored in the definition they were made in, move, scale and explode with it, and are undone with the step that made them
+- [x] #2 Guides are saved in the native file (format version 3); version 1 and 2 files still open with no guides
+- [x] #3 Every tool snaps to guides: Guide Point, On Guide, and Intersection with edges; Inference::along gives the direction of the edge or guide under the cursor
+- [x] #4 Guides are drawn dashed (points as crosses); Edit > Delete Guides, also found by search, removes all of them as one undo step
 <!-- AC:END -->
 
 ## Definition of Done
@@ -88,4 +88,17 @@ Step 5. Verify and finish: cargo build; cargo test; cargo clippy --all-targets -
 Triage: feat (label set). Spec required (new docs/specs/guides.md, plus edits to document-files.md, inference.md, modeler-ux.md, interaction.md, see the plan). No ADR: the file format bump follows ADR 0005. Risk: ambiguity low (decisions in the plan, from SketchUp's help pages), impact radius medium (core model, file format 2 to 3, inference engine, drawing), reversibility easy, UI impact small (dashed guides, one menu item).
 
 Split: TASK-22 was one ticket for Tape Measure, Protractor and guides; it is now this foundation (guides in the document, file, inference, drawing, Delete Guides), TASK-29 (Tape Measure) and TASK-30 (Protractor). The old acceptance criteria are reworded accordingly. Deliberately not built (ponytail, each a follow-up if wanted): selecting, moving or erasing single guides, hide and unhide guides, finite guide segments.
+
+Implemented per plan, with these departures:
+- Guide lines are projected and clipped in f64 (App::project, clip_line on DVec2) and run 100 km each way: the f32 helper in the plan put clipped ends up to 24 px off in perspective (measured in review).
+- A guide line lying along an axis, parallel or perpendicular line from the reference gives way to it (and a from-point line gives way to the guide), otherwise rounding made the inference flicker between the two.
+- Engine::guides is set once per frame in fn viewport, not in fn infer, because Push/Pull and Offset call the engine directly.
+- Delete Guides covers the definitions placed in the model, and leaves an operation under way alone when there are no guides.
+- A guide locked with Shift is drawn thicker, as INF-010 asks of any locked line.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Guide lines and guide points exist in the document: stored per definition, moved/scaled/exploded with it, saved in format version 3 (versions 1 and 2 still open), snapped to by every tool (Guide Point, On Guide, Intersection), drawn dashed or as a cross, and removed by Edit > Delete Guides (also in search) as one undo step. Specs: GUIDE-001..005, plus INF-007/008/010/012 and FILE-005 wording. Full test suite, clippy and devkit check pass; independent review had no blockers and its findings were fixed. Not tried by hand: no tool makes a guide until TASK-29. Pre-existing, possible follow-up: opening a file checks references but not numbers, so a damaged file with a NaN or zero direction (section plane or guide) still opens.
+<!-- SECTION:FINAL_SUMMARY:END -->
