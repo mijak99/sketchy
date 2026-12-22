@@ -105,7 +105,7 @@ Navigation works in the middle of any tool operation without cancelling it.
 
 Offset does not yet build the Alt overlap its row lists; the tool offsets a face without overlapping the result.
 
-Hiding guides and selecting single guides are not built; Edit > Delete Guides removes them all. The Tape Measure does not measure an edge under a hovering cursor, and resizes without asking first, as Undo takes it back.
+Hiding guides and selecting single guides are not built; Edit > Delete Guides removes them all. The Tape Measure does not measure an edge under a hovering cursor, and resizes without asking first, as Undo takes it back. The Protractor has no Alt to free it from its plane, and does not snap to steps of 15 degrees.
 
 Every drawing tool closes a coplanar loop into a face. Drawing an edge across a face splits it. Pushing a face down onto a parallel face behind it cuts a hole through.
 

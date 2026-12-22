@@ -54,9 +54,10 @@ fn commit(mesh: &mut Definition, items: &Items, t: DAffine3, copy: bool, fold: b
     Ok(changed.then(|| Done { before, items: items.clone(), copy, fold, array: (1, false) }))
 }
 
-/// A sign for a typed value: the way moved or turned so far, else positive.
-fn sign(x: f64) -> f64 {
-    if x < 0.0 { -1.0 } else { 1.0 }
+/// A sign for a typed value: the way moved or turned so far, else positive. Rounding leaves an
+/// angle that did not turn a hair either side of zero.
+pub(crate) fn sign(x: f64) -> f64 {
+    if x < -1e-9 { -1.0 } else { 1.0 }
 }
 
 #[derive(Default)]
@@ -170,7 +171,7 @@ fn rotation(centre: DVec3, normal: DVec3, angle: f64) -> DAffine3 {
 }
 
 /// A typed angle in radians: degrees, or a slope `rise:run` (XFORM-009).
-fn parse_angle(s: &str) -> Option<f64> {
+pub(crate) fn parse_angle(s: &str) -> Option<f64> {
     let num = |t: &str| t.trim().parse::<f64>().ok().filter(|x| x.is_finite());
     match s.split_once(':') {
         Some((rise, run)) => Some(num(rise)?.atan2(num(run)?)),

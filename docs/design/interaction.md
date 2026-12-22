@@ -42,11 +42,11 @@ A scene (`model::Scene`) stores a camera, the hidden tag indexes and the active 
 
 ## Guides
 
-A guide (`guide::GuideItem`, a line or a point) lives in `Definition::guides` as a section plane lives in `sections`, so it is moved, saved and undone with its definition. Each frame the app maps the guides of every placement drawn to model coordinates, draws them, and hands them to `Engine::guides`, where points join the point candidates and lines the linear ones. The Tape Measure (`guides::TapeTool` in the app) turns its clicks and typed values into a `GuideItem` or a factor to resize by, which the app commits.
+A guide (`guide::GuideItem`, a line or a point) lives in `Definition::guides` as a section plane lives in `sections`, so it is moved, saved and undone with its definition. Each frame the app maps the guides of every placement drawn to model coordinates, draws them, and hands them to `Engine::guides`, where points join the point candidates and lines the linear ones. The Tape Measure (`guides::TapeTool` in the app) turns its clicks and typed values into a `GuideItem` or a factor to resize by, which the app commits; the Protractor (`guides::ProtractorTool`) takes its plane as Rotate does and yields a `GuideItem`.
 
 ## Modifier taps
 
-Copy (Ctrl, Option on macOS) and Move's auto-fold (Alt, Command on macOS) toggle on a tap: the modifier pressed and released with no other key pressed in between. `ui::Tap` watches each frame's modifier state and key events, so Ctrl+Z or Ctrl+C never toggles copying; the app applies a tap to the active tool. For the Tape Measure a tap of the copy modifier goes to the next mode.
+Copy (Ctrl, Option on macOS) and Move's auto-fold (Alt, Command on macOS) toggle on a tap: the modifier pressed and released with no other key pressed in between. `ui::Tap` watches each frame's modifier state and key events, so Ctrl+Z or Ctrl+C never toggles copying; the app applies a tap to the active tool. For the Tape Measure a tap of the copy modifier goes to the next mode, and for the Protractor it toggles making a guide.
 
 ## Selection
 

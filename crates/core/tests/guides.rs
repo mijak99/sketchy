@@ -1,7 +1,7 @@
 //! Guides in the model (docs/specs/guides.md).
 
 use glam::{DAffine3, DVec3, dvec3};
-use sketchy_core::guide::{GuideItem, offset_end, tape_line};
+use sketchy_core::guide::{GuideItem, angle_line, offset_end, tape_line};
 use sketchy_core::model::{Definition, Instance, Model, ROOT};
 use sketchy_core::section::SectionPlane;
 
@@ -45,4 +45,15 @@ fn guide_007_a_guide_line_parallel_to_an_edge_or_through_two_points() {
     let top = dvec3(0.0, 0.0, 1000.0);
     assert_eq!(tape_line(DVec3::ZERO, None, top), Some(GuideItem::Line { origin: top, dir: DVec3::Z }));
     assert_eq!(tape_line(top, Some(DVec3::X), top), None);
+}
+
+// GUIDE-010
+#[test]
+fn guide_010_a_guide_line_at_an_angle() {
+    let dir = |normal, degrees: f64| match angle_line(DVec3::ONE, normal, DVec3::X * 700.0, degrees.to_radians()) {
+        GuideItem::Line { origin: DVec3::ONE, dir } => dir,
+        g => panic!("{g:?}"),
+    };
+    assert!(dir(DVec3::Z, 90.0).distance(DVec3::Y) < 1e-9);
+    assert!(dir(DVec3::NEG_Z, 45.0).distance(dvec3(1.0, -1.0, 0.0).normalize()) < 1e-9);
 }

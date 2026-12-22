@@ -1,6 +1,6 @@
 //! Guides (spec: guides.md): construction lines and points that tools snap to and nothing else sees.
 
-use glam::{DAffine3, DVec3};
+use glam::{DAffine3, DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 
 use crate::mesh::TOLERANCE;
@@ -42,4 +42,10 @@ pub fn offset_end(start: DVec3, along: Option<DVec3>, cursor: DVec3) -> DVec3 {
 pub fn tape_line(start: DVec3, along: Option<DVec3>, end: DVec3) -> Option<GuideItem> {
     let v = end - start;
     (v.length() > TOLERANCE).then(|| GuideItem::Line { origin: end, dir: along.unwrap_or_else(|| v.normalize()) })
+}
+
+/// The guide line through `centre` at `angle` radians from the direction `zero`, turned
+/// counter-clockwise about the unit vector `normal` (GUIDE-010).
+pub fn angle_line(centre: DVec3, normal: DVec3, zero: DVec3, angle: f64) -> GuideItem {
+    GuideItem::Line { origin: centre, dir: DQuat::from_axis_angle(normal, angle) * zero.normalize() }
 }

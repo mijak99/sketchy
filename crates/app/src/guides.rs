@@ -1,10 +1,12 @@
-//! The Tape Measure tool (spec: guides.md): guide lines, guide points, and measuring, which can
-//! resize the model.
+//! The Tape Measure (spec: guides.md): guide lines, guide points, and measuring, which can resize
+//! the model. The Protractor: angled guide lines, and measuring angles.
 
 use glam::DVec3;
-use sketchy_core::guide::{GuideItem, offset_end, tape_line};
+use sketchy_core::guide::{GuideItem, angle_line, offset_end, tape_line};
 use sketchy_core::mesh::TOLERANCE;
 use sketchy_core::units::parse_length;
+
+use crate::transform::{parse_angle, sign};
 
 /// What the Tape Measure's clicks make; a tap of Ctrl goes to the next (GUIDE-006).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -145,6 +147,97 @@ impl TapeTool {
     }
 }
 
+#[derive(Default)]
+pub struct ProtractorTool {
+    /// The normal locked by an arrow key.
+    pub locked: Option<DVec3>,
+    /// Clicks only measure the angle; toggled by tapping Ctrl.
+    pub measure_only: bool,
+    /// After the first click: the vertex and the plane's normal.
+    centre: Option<(DVec3, DVec3)>,
+    /// After the second click: a point in the zero-degree direction.
+    start: Option<DVec3>,
+    /// The angle under way, or else the last, in radians.
+    angle: f64,
+}
+
+impl ProtractorTool {
+    /// The vertex and the plane's normal, once placed.
+    pub fn plane(&self) -> Option<(DVec3, DVec3)> {
+        self.centre
+    }
+
+    /// A point in the zero-degree direction, once picked.
+    pub fn start_point(&self) -> Option<DVec3> {
+        self.start
+    }
+
+    /// The cursor at `p` on the protractor's plane sets the angle.
+    pub fn hover(&mut self, p: DVec3) {
+        let (Some((c, n)), Some(s)) = (self.centre, self.start) else { return };
+        let (u, w) = (s - c, p - c);
+        if w.length() > TOLERANCE {
+            self.angle = u.cross(w).dot(n).atan2(u.dot(w));
+        }
+    }
+
+    /// A click at `p` (on the protractor's plane after the first): places the vertex with
+    /// `normal`, picks the zero-degree direction, then finishes at the angle (GUIDE-010).
+    pub fn click(&mut self, p: DVec3, normal: DVec3) -> Option<GuideItem> {
+        match (self.centre, self.start) {
+            (None, _) => self.centre = Some((p, normal)),
+            (Some((c, _)), None) if p.distance(c) > TOLERANCE => (self.start, self.angle) = (Some(p), 0.0),
+            (Some(_), None) => {}
+            (Some(_), Some(_)) => {
+                self.hover(p);
+                return self.finish();
+            }
+        }
+        None
+    }
+
+    /// The guide at the angle under way, which ends; the angle stays in the Measurements box.
+    fn finish(&mut self) -> Option<GuideItem> {
+        let g = self.preview();
+        (self.centre, self.start) = (None, None);
+        g
+    }
+
+    /// A typed angle or slope finishes the angle under way, turning the way the cursor has.
+    /// Returns whether it could be used, and the guide it makes.
+    pub fn typed(&mut self, text: &str) -> (bool, Option<GuideItem>) {
+        let (Some(_), Some(a)) = (self.start, parse_angle(text)) else { return (false, None) };
+        self.angle = a * sign(self.angle);
+        (true, self.finish())
+    }
+
+    /// The angle the Measurements box shows, in degrees.
+    pub fn shown(&self) -> f64 {
+        self.angle.to_degrees()
+    }
+
+    /// The guide line a click would place.
+    pub fn preview(&self) -> Option<GuideItem> {
+        let ((c, n), s) = self.centre.zip(self.start).filter(|_| !self.measure_only)?;
+        Some(angle_line(c, n, s - c, self.angle))
+    }
+
+    pub fn escape(&mut self) {
+        (self.centre, self.start, self.angle) = (None, None, 0.0);
+    }
+
+    pub fn hint(&self) -> &'static str {
+        match (self.centre.is_some(), self.start.is_some()) {
+            (false, _) if self.measure_only && cfg!(target_os = "macos") => "Measuring only: click the vertex of the angle. Option = toggle guide, Arrows = Lock plane.",
+            (false, _) if self.measure_only => "Measuring only: click the vertex of the angle. Ctrl = toggle guide, Arrows = Lock plane.",
+            (false, _) if cfg!(target_os = "macos") => "Click the vertex of the angle. Option = toggle guide, Arrows = Lock plane.",
+            (false, _) => "Click the vertex of the angle. Ctrl = toggle guide, Arrows = Lock plane.",
+            (true, false) => "Click to set the zero-degree direction.",
+            (true, true) => "Click the angle or enter a value.",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,5 +278,47 @@ mod tests {
             assert_eq!(t.typed(bad), Ok(None), "{bad}");
         }
         assert_eq!(t.typed("2000"), Ok(Some(Outcome::Resize(2.0))));
+    }
+
+    // GUIDE-010
+    #[test]
+    fn guide_010_three_clicks_or_a_typed_angle() {
+        let c = dvec3(200.0, 200.0, 0.0);
+        let placed = |measure_only| {
+            let mut t = ProtractorTool { measure_only, ..Default::default() };
+            assert_eq!(t.click(c, DVec3::Z), None);
+            assert_eq!(t.click(c, DVec3::Z), None);
+            assert_eq!(t.start_point(), None, "the vertex gives no direction");
+            assert_eq!(t.click(dvec3(700.0, 200.0, 0.0), DVec3::Z), None);
+            t
+        };
+        let dir = |g| match g {
+            Some(GuideItem::Line { origin, dir }) if origin == c => dir,
+            g => panic!("{g:?}"),
+        };
+        let up = dvec3(200.0, 700.0, 0.0);
+        assert!(dir(placed(false).click(up, DVec3::Z)).distance(DVec3::Y) < 1e-9);
+        let (ok, g) = placed(false).typed("45");
+        assert!(ok && dir(g).distance(dvec3(1.0, 1.0, 0.0).normalize()) < 1e-9);
+        // A typed angle turns the way the cursor has.
+        let mut t = placed(false);
+        t.hover(dvec3(500.0, 100.0, 0.0));
+        assert!(dir(t.typed("1:1").1).distance(dvec3(1.0, -1.0, 0.0).normalize()) < 1e-9);
+        assert_eq!(t.typed("45"), (false, None), "with no angle under way");
+        // A cursor drifting along a slanting zero direction has not turned, whatever the rounding.
+        for k in 1..50 {
+            let mut t = ProtractorTool::default();
+            let along = dvec3(0.3, 0.7, 0.0).normalize();
+            t.click(c, DVec3::Z);
+            t.click(c + along * 311.7, DVec3::Z);
+            t.hover(c + along * (40.0 + k as f64 * 13.3));
+            let d = dir(t.typed("45").1);
+            assert!(along.cross(d).z > 0.0, "step {k}: {d}");
+        }
+
+        let mut t = placed(true);
+        assert_eq!(t.click(up, DVec3::Z), None);
+        assert!(t.plane().is_none() && (t.shown() - 90.0).abs() < 1e-9);
+        assert_eq!(placed(true).typed("30"), (true, None));
     }
 }

@@ -564,10 +564,10 @@ mod tests {
     }
 
     /// A rectangle with a guide line 400 mm in from an edge and a guide point placed by the Tape
-    /// Measure, and a second guide line being placed; saves target/guides.png for a look against
-    /// modeler-ux.md.
+    /// Measure, and a second guide line being placed, then the Protractor under way; saves
+    /// target/guides.png and target/protractor.png for a look against modeler-ux.md.
     #[test]
-    #[ignore = "needs a GPU; writes target/guides.png"]
+    #[ignore = "needs a GPU; writes target/guides.png and target/protractor.png"]
     fn guides_screenshot() {
         const OUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/guides.png");
         let mut app = ui::App::default();
@@ -601,5 +601,20 @@ mod tests {
         frames.push(vec![]);
         screenshot(OUT, &mut app, frames);
         assert_eq!(app.work.guides.len(), 2);
+
+        // The Protractor, its vertex on the rectangle's corner, turning a guide line.
+        let out = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/protractor.png");
+        app.run(ui::Action::Tool(ui::Tool::Protractor));
+        let mut frames = Vec::new();
+        for p in [dvec3(0.0, 0.0, 0.0), dvec3(1000.0, 0.0, 0.0)] {
+            let pos = app.to_screen(p).expect("in view");
+            for pressed in [true, false] {
+                frames.push(vec![Event::PointerMoved(pos), Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+            }
+        }
+        frames.push(vec![Event::PointerMoved(app.to_screen(dvec3(1200.0, 700.0, 0.0)).expect("in view"))]);
+        frames.push(vec![]);
+        screenshot(out, &mut app, frames);
+        assert_eq!(app.measurement().0, "Angle");
     }
 }

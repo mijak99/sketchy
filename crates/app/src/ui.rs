@@ -21,7 +21,7 @@ mod document;
 use document::{Ask, Job};
 pub use document::Then;
 
-use crate::guides::{Outcome, TapeTool};
+use crate::guides::{Outcome, ProtractorTool, TapeTool};
 use crate::line::{Commit, LineTool};
 use crate::offset::OffsetTool;
 use crate::pushpull::PushPullTool;
@@ -41,6 +41,7 @@ pub enum Tool {
     Rotate,
     Scale,
     TapeMeasure,
+    Protractor,
     Orbit,
     Pan,
     Zoom,
@@ -93,7 +94,7 @@ pub const TOOLBAR: &[&[Button]] = &[
     &[("rotate", "Rotate", "Q", Some(Action::Tool(Tool::Rotate))), ("follow-me", "Follow Me", "", None)],
     &[("scale", "Scale", "S", Some(Action::Tool(Tool::Scale))), ("offset", "Offset", "F", Some(Action::Tool(Tool::Offset)))],
     &[("tape-measure", "Tape Measure", "T", Some(Action::Tool(Tool::TapeMeasure))), ("dimensions", "Dimensions", "", None)],
-    &[("protractor", "Protractor", "", None), ("text", "Text", "", None)],
+    &[("protractor", "Protractor", "", Some(Action::Tool(Tool::Protractor))), ("text", "Text", "", None)],
     &[("axes", "Axes", "", None)],
     &[("orbit", "Orbit", "O", Some(Action::Tool(Tool::Orbit))), ("pan", "Pan", "H", Some(Action::Tool(Tool::Pan)))],
     &[("zoom", "Zoom", "Z", Some(Action::Tool(Tool::Zoom))), ("zoom-window", "Zoom Window", "", Some(Action::Tool(Tool::ZoomWindow)))],
@@ -307,6 +308,7 @@ pub struct App {
     rotate: RotateTool,
     scale: ScaleTool,
     tape: TapeTool,
+    protractor: ProtractorTool,
     /// The cursor's inference while a drawing tool is active.
     inference: Option<Inference>,
     /// Shift or Alt was down in the last frame.
@@ -385,6 +387,7 @@ impl Default for App {
             rotate: RotateTool::default(),
             scale: ScaleTool::default(),
             tape: TapeTool::default(),
+            protractor: ProtractorTool::default(),
             inference: None,
             lock_held: false,
             copy_tap: Tap::default(),
@@ -473,6 +476,7 @@ pub fn hint(tool: Tool) -> &'static str {
         Tool::Rotate => RotateTool::default().hint(),
         Tool::Scale => ScaleTool::default().hint(),
         Tool::TapeMeasure => TapeTool::default().hint(),
+        Tool::Protractor => ProtractorTool::default().hint(),
         Tool::Select => "Select objects. Shift to extend select. Drag mouse to select multiple.",
         Tool::Lasso => {
             "Drag a loop around objects: clockwise selects what is inside, counter-clockwise what it touches. Shift = Toggle, Alt = Add, Shift+Alt = Subtract."
@@ -995,6 +999,7 @@ impl App {
             || self.rotate.plane().is_some()
             || self.scale.line().is_some()
             || self.tape.busy()
+            || self.protractor.plane().is_some()
             || self.outline.is_some()
             || self.marked.is_some()
             || !self.typed.is_empty()
@@ -1189,13 +1194,14 @@ impl App {
             Tool::Rotate => self.rotate.hint(),
             Tool::Scale => self.scale.hint(),
             Tool::TapeMeasure => self.tape.hint(),
+            Tool::Protractor => self.protractor.hint(),
             t => hint(t),
         }
     }
 
     /// The tool takes values typed into the Measurements box (MEAS-001).
     fn takes_values(&self) -> bool {
-        matches!(self.tool, Tool::Line | Tool::Shape(_) | Tool::PushPull | Tool::Offset | Tool::Move | Tool::Rotate | Tool::Scale | Tool::TapeMeasure)
+        matches!(self.tool, Tool::Line | Tool::Shape(_) | Tool::PushPull | Tool::Offset | Tool::Move | Tool::Rotate | Tool::Scale | Tool::TapeMeasure | Tool::Protractor)
     }
 
     /// The tool's next point starts from: the line's start, or the shape's last click.
@@ -1205,6 +1211,7 @@ impl App {
             Tool::Move => self.mover.from(),
             Tool::Rotate => self.rotate.plane().map(|p| p.0),
             Tool::TapeMeasure => self.tape.start(),
+            Tool::Protractor => self.protractor.plane().map(|p| p.0),
             _ => self.line.start,
         }
     }
@@ -1345,6 +1352,18 @@ impl App {
             }
             return;
         }
+        if self.tool == Tool::Protractor {
+            let (used, guide) = self.protractor.typed(&self.typed);
+            if let Some(g) = guide {
+                self.place(g);
+            }
+            self.typed_bad = !used;
+            if used {
+                self.typed.clear();
+                self.line_moved();
+            }
+            return;
+        }
         if let Tool::Shape(s) = self.tool {
             let typed = self.shape.typed(&mut self.work.mesh, &self.typed);
             match typed {
@@ -1387,6 +1406,7 @@ impl App {
         self.rotate.escape();
         self.scale.escape();
         self.tape.escape();
+        self.protractor.escape();
         self.error = None;
         self.marked = None;
         self.outline = None;
@@ -1411,7 +1431,7 @@ impl App {
                     self.push.forget();
                     self.push.copy = false;
                     self.offset.forget();
-                    (self.mover, self.rotate, self.scale, self.tape) = Default::default();
+                    (self.mover, self.rotate, self.scale, self.tape, self.protractor) = Default::default();
                     self.error = None;
                     if let Tool::Shape(s) = t {
                         self.shape = ShapeTool::new(s);
@@ -1745,15 +1765,16 @@ impl App {
                         }
                         _ if m.ctrl || m.command || m.alt => {}
                         // Line, Move, Arc, 2 Point Arc and Tape Measure lock directions with the arrows (modeler-ux.md, Tools).
-                        // Rotate's arrows lock the protractor's plane; again, they free it (XFORM-008).
-                        _ if arrow.is_some() && self.tool == Tool::Rotate => {
+                        // Rotate's and Protractor's arrows lock the protractor's plane; again, they free it (XFORM-008, GUIDE-010).
+                        _ if arrow.is_some() && matches!(self.tool, Tool::Rotate | Tool::Protractor) => {
                             let n = match key {
                                 Key::ArrowRight => DVec3::X,
                                 Key::ArrowLeft => DVec3::Y,
                                 Key::ArrowUp => DVec3::Z,
                                 _ => continue,
                             };
-                            self.rotate.locked = (self.rotate.locked != Some(n)).then_some(n);
+                            let locked = if self.tool == Tool::Rotate { &mut self.rotate.locked } else { &mut self.protractor.locked };
+                            *locked = (*locked != Some(n)).then_some(n);
                         }
                         _ if arrow.is_some() && matches!(self.tool, Tool::Line | Tool::Move | Tool::TapeMeasure | Tool::Shape(Shape::Arc | Shape::TwoPointArc)) => {
                             let toward = self.inference.as_ref().map_or(DVec3::ZERO, |i| i.point);
@@ -1948,8 +1969,9 @@ impl App {
             Tool::TapeMeasure => ("Length", format_length(self.tape.shown())),
             Tool::Offset if !self.typed.is_empty() => ("Distance", self.typed.clone()),
             Tool::Offset => ("Distance", format_length(self.offset.shown())),
-            Tool::Move | Tool::Rotate | Tool::Scale => {
+            Tool::Move | Tool::Rotate | Tool::Scale | Tool::Protractor => {
                 let (label, value) = match self.tool {
+                    Tool::Protractor => ("Angle", format!("{:.1}", self.protractor.shown())),
                     Tool::Move => ("Distance", format_length(self.mover.shown())),
                     Tool::Rotate => ("Angle", format!("{:.1}", self.rotate.shown())),
                     _ => ("Scale", format!("{:.2}", self.scale.shown())),
@@ -2120,6 +2142,7 @@ impl App {
             Tool::Rotate => self.rotate_input(ui, &response, latest, time),
             Tool::Scale => self.scale_input(ui, &response, latest, mods, time),
             Tool::TapeMeasure => self.tape_input(ui, &response, latest, time),
+            Tool::Protractor => self.protractor_input(ui, &response, latest, time),
             Tool::SectionPlane => self.section_input(ui, &response, latest),
             _ => {}
         }
@@ -2136,6 +2159,7 @@ impl App {
                 Tool::PushPull => self.push.copy = !self.push.copy,
                 Tool::Move => self.mover.copy = !self.mover.copy,
                 Tool::Rotate => self.rotate.copy = !self.rotate.copy,
+                Tool::Protractor => self.protractor.measure_only = !self.protractor.measure_only,
                 // The Tape Measure's next mode (GUIDE-006).
                 Tool::TapeMeasure => {
                     self.escape();
@@ -2242,14 +2266,7 @@ impl App {
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(DWELL));
         let mut inf = self.infer(pos, time, false);
         let pressed = response.hovered() && ui.input(|i| i.pointer.primary_pressed());
-        let (p, normal) = match self.rotate.plane() {
-            Some((c, n)) => (self.onto_plane(&inf, pos, c, n), n),
-            None => {
-                let n = self.rotate.locked.or_else(|| self.face_under(pos, inf.point)).unwrap_or(DVec3::Z);
-                // Facing the camera, so a counter-clockwise turn on screen is a positive angle.
-                (inf.point, if n.dot(self.camera.forward()) > 0.0 { -n } else { n })
-            }
-        };
+        let (p, normal) = self.on_protractor(self.rotate.plane(), self.rotate.locked, &inf, pos);
         inf.point = p;
         self.rotate.hover(p);
         let painter = ui.painter();
@@ -2299,6 +2316,44 @@ impl App {
         {
             painter.line_segment([a, b], Stroke::new(1.5, Color32::BLACK));
         }
+        self.draw_inference(painter, &inf, pos);
+        if self.inference.as_ref() != Some(&inf) {
+            ui.ctx().request_repaint();
+        }
+        self.inference = Some(inf);
+    }
+
+    /// The cursor's point on a protractor and its normal: on the plane `placed`, or before that
+    /// on the axis `locked`, the face under the cursor or the ground (XFORM-008, GUIDE-010).
+    fn on_protractor(&self, placed: Option<(DVec3, DVec3)>, locked: Option<DVec3>, inf: &Inference, pos: Pos2) -> (DVec3, DVec3) {
+        if let Some((c, n)) = placed {
+            return (self.onto_plane(inf, pos, c, n), n);
+        }
+        let n = locked.or_else(|| self.face_under(pos, inf.point)).unwrap_or(DVec3::Z);
+        // Facing the camera, so a counter-clockwise turn on screen is a positive angle.
+        (inf.point, if n.dot(self.camera.forward()) > 0.0 { -n } else { n })
+    }
+
+    /// The Protractor's pointer input: the vertex, the zero-degree direction, then the angle (GUIDE-010).
+    fn protractor_input(&mut self, ui: &egui::Ui, response: &egui::Response, pointer: Option<Pos2>, time: f64) {
+        let Some(pos) = pointer.filter(|p| self.viewport.contains(*p)) else { return };
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(DWELL));
+        let mut inf = self.infer(pos, time, false);
+        let (p, normal) = self.on_protractor(self.protractor.plane(), self.protractor.locked, &inf, pos);
+        inf.point = p;
+        self.protractor.hover(p);
+        if response.hovered() && ui.input(|i| i.pointer.primary_pressed()) {
+            if let Some(g) = self.protractor.click(p, normal) {
+                self.place(g);
+            }
+            self.line_moved();
+        }
+        let painter = ui.painter();
+        if let Some(g) = self.protractor.preview() {
+            self.draw_guide(painter, &g);
+        }
+        let (centre, n) = self.protractor.plane().unwrap_or((p, normal));
+        self.draw_protractor(painter, centre, n, self.protractor.start_point(), p);
         self.draw_inference(painter, &inf, pos);
         if self.inference.as_ref() != Some(&inf) {
             ui.ctx().request_repaint();
@@ -5249,5 +5304,64 @@ mod tests {
         measure_bottom_edge(&mut h);
         h.key(Key::Escape, Modifiers::NONE);
         assert_eq!((h.app.measurement().1.as_str(), h.app.path.len()), ("0 mm", 1), "Esc forgets the distance before it closes the group");
+    }
+
+    // GUIDE-010
+    #[test]
+    fn guide_010_the_protractor_makes_angled_guide_lines() {
+        let mut h = Harness::new();
+        h.app.camera.set_view(StandardView::Top);
+        assert_eq!(find("Protractor").3, Some(Action::Tool(Tool::Protractor)));
+        assert!(TOOLS_MENU.contains(&"Protractor"));
+        h.app.run(Action::Tool(Tool::Protractor));
+        assert_eq!(h.app.measurement(), ("Angle", "0.0".to_owned()));
+        assert!(h.app.hint().starts_with("Click the vertex"), "{}", h.app.hint());
+        h.key(Key::ArrowUp, Modifiers::NONE);
+        assert_eq!(h.app.protractor.locked, Some(DVec3::Z));
+        h.key(Key::ArrowUp, Modifiers::NONE);
+        assert_eq!(h.app.protractor.locked, None, "the same arrow frees it");
+
+        let (c, zero) = (DVec3::new(200.0, 200.0, 0.0), DVec3::new(700.0, 200.0, 0.0));
+        let runs = |h: &Harness, d: DVec3, within: f64| matches!(h.app.work.guides[..], [GuideItem::Line { origin, dir }] if origin.distance(c) < 1.0 && dir.distance(d.normalize()) < within);
+        h.click_at(c);
+        h.click_at(zero);
+        h.type_text("45");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert!(runs(&h, DVec3::new(1.0, 1.0, 0.0), 1e-3), "{:?}", h.app.work.guides);
+        assert_eq!(h.app.steps.names(), (Some("Guide Line"), None));
+        h.app.undo(false);
+        assert!(h.app.work.guides.is_empty());
+
+        let up = DVec3::new(200.0, 700.0, 0.0);
+        for p in [c, zero, up] {
+            h.click_at(p);
+        }
+        assert!(runs(&h, DVec3::Y, 1e-2), "{:?}", h.app.work.guides);
+        assert!(h.app.measurement().1.starts_with("90."), "{:?}", h.app.measurement());
+        h.app.undo(false);
+
+        tap_copy(&mut h);
+        assert!(h.app.hint().starts_with("Measuring only"), "{}", h.app.hint());
+        for p in [c, zero, up] {
+            h.click_at(p);
+        }
+        assert!(h.app.work.guides.is_empty(), "it only measures");
+        assert!(h.app.measurement().1.starts_with("90."), "{:?}", h.app.measurement());
+        h.click_at(c);
+        h.key(Key::Escape, Modifiers::NONE);
+        assert!(h.app.protractor.plane().is_none() && h.app.tool == Tool::Protractor);
+    }
+
+    // GUIDE-010
+    #[test]
+    fn guide_010_a_locked_plane_stands_upright() {
+        let mut h = Harness::front();
+        h.app.run(Action::Tool(Tool::Protractor));
+        h.key(Key::ArrowLeft, Modifiers::NONE);
+        h.click_at(DVec3::ZERO);
+        h.click_at(DVec3::new(500.0, 0.0, 0.0));
+        h.type_text("90");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert!(matches!(h.app.work.guides[..], [GuideItem::Line { dir, .. }] if dir.distance(DVec3::Z) < 1e-3), "{:?}", h.app.work.guides);
     }
 }

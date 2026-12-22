@@ -60,3 +60,12 @@ In Measure mode two clicks SHALL measure the distance between them, which SHALL 
 - GIVEN a 1000 mm edge measured in Measure mode
 - WHEN the user types 2m
 - THEN the edge is 2000 mm long and everything else in the model has doubled in size with it
+
+### GUIDE-010: Protractor
+Status: approved
+The toolbar button and the Tools menu item SHALL make Protractor the active tool. The first click SHALL place the vertex and the protractor's plane: perpendicular to the axis locked by an arrow key (Right red, Left green, Up blue, the same again frees it), else the face under the cursor, else the ground. The second click SHALL set the zero-degree direction, and the angle SHALL then follow the cursor on that plane, positive counter-clockwise as seen on screen. A third click, or a typed angle in degrees or as a slope such as 3:12, SHALL place a guide line through the vertex at that angle, as one undo step named Guide Line. A typed angle SHALL turn the way the cursor has. The guide SHALL show as a preview before it is placed. A tap of Ctrl (Option on macOS) SHALL toggle making guides: without, the third click only measures. The Measurements box SHALL be labelled Angle and show the angle under way, or else the last one. Esc SHALL cancel the angle under way.
+
+#### Scenario: A guide line at 45 degrees
+- GIVEN the Protractor in the top view, its vertex at (200, 200, 0) and its zero-degree direction along the red axis
+- WHEN the user types 45
+- THEN a guide line runs through the vertex along (1, 1, 0)
