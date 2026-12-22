@@ -3,6 +3,8 @@
 use glam::{DAffine3, DVec3};
 use serde::{Deserialize, Serialize};
 
+use crate::mesh::TOLERANCE;
+
 /// A guide placed in a definition. `inference::Guide` is another thing: a line drawn for an inference.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum GuideItem {
@@ -27,4 +29,17 @@ impl GuideItem {
             GuideItem::Point(_) => "Guide Point",
         }
     }
+}
+
+/// Where a guide line measured from `start` goes: the cursor, or with the line `along` that
+/// `start` is on, straight out from that line to level with the cursor (GUIDE-007).
+pub fn offset_end(start: DVec3, along: Option<DVec3>, cursor: DVec3) -> DVec3 {
+    along.map_or(cursor, |d| cursor - d * (cursor - start).dot(d))
+}
+
+/// The guide line through `end`, parallel to `along` or else running from `start` (GUIDE-007);
+/// `None` when the two points are one.
+pub fn tape_line(start: DVec3, along: Option<DVec3>, end: DVec3) -> Option<GuideItem> {
+    let v = end - start;
+    (v.length() > TOLERANCE).then(|| GuideItem::Line { origin: end, dir: along.unwrap_or_else(|| v.normalize()) })
 }

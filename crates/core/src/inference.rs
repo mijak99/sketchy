@@ -68,7 +68,7 @@ pub struct Inference {
     pub point: DVec3,
     pub kind: Kind,
     pub guides: Vec<Guide>,
-    /// The unit direction of the edge or guide line the point is on, when `kind` says it is on one.
+    /// The unit direction of the edge or guide line the point is on: On Edge, Midpoint or On Guide.
     pub along: Option<DVec3>,
     /// Held by Shift, Alt or an arrow key.
     pub locked: bool,
@@ -413,16 +413,16 @@ impl Engine {
     pub fn infer(&mut self, parts: &[Placed], probe: &Probe, time: f64) -> Inference {
         let s = Scene::new(parts, probe);
         let near = s.near_edges();
-        let points: Vec<(f64, (DVec3, Kind))> = near
+        let points: Vec<(f64, _)> = near
             .iter()
             .flat_map(|&e| {
                 let [a, b] = s.ends(e);
-                [(a, Kind::Endpoint), (b, Kind::Endpoint), ((a + b) / 2.0, Kind::Midpoint)]
+                [(a, Kind::Endpoint, None), (b, Kind::Endpoint, None), ((a + b) / 2.0, Kind::Midpoint, (b - a).try_normalize())]
             })
-            .chain(self.guides.iter().filter_map(|g| if let GuideItem::Point(p) = *g { Some((p, Kind::GuidePoint)) } else { None }))
-            .filter_map(|(p, k)| Some((probe.px(p)?, (p, k))))
+            .chain(self.guides.iter().filter_map(|g| if let GuideItem::Point(p) = *g { Some((p, Kind::GuidePoint, None)) } else { None }))
+            .filter_map(|(p, k, along)| Some((probe.px(p)?, (p, k, along))))
             // Guides show through faces, so a guide point is never hidden.
-            .filter(|&(px, (p, k))| px <= RADIUS_PX && (k == Kind::GuidePoint || !s.occluded(p)))
+            .filter(|&(px, (p, k, _))| px <= RADIUS_PX && (k == Kind::GuidePoint || !s.occluded(p)))
             .collect();
         let edge = s.edge_point(&near);
         let lines = self.lines();
@@ -474,8 +474,8 @@ impl Engine {
                 }
             };
             Inference { point, kind, guides, along, locked: true, lockable: None }
-        } else if let Some((p, kind)) = point {
-            self.point_inference(p, kind, &lines, None)
+        } else if let Some((p, kind, along)) = point {
+            Inference { along, ..self.point_inference(p, kind, &lines, None) }
         } else if let Some((p, l)) = crossing {
             self.point_inference(p, Kind::Intersection, &lines, Some(l))
         } else if let Some((_, p, e)) = edge {

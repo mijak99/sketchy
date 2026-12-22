@@ -21,6 +21,7 @@ mod document;
 use document::{Ask, Job};
 pub use document::Then;
 
+use crate::guides::{Outcome, TapeTool};
 use crate::line::{Commit, LineTool};
 use crate::offset::OffsetTool;
 use crate::pushpull::PushPullTool;
@@ -39,6 +40,7 @@ pub enum Tool {
     Move,
     Rotate,
     Scale,
+    TapeMeasure,
     Orbit,
     Pan,
     Zoom,
@@ -90,7 +92,7 @@ pub const TOOLBAR: &[&[Button]] = &[
     &[("move", "Move", "M", Some(Action::Tool(Tool::Move))), ("push-pull", "Push/Pull", "P", Some(Action::Tool(Tool::PushPull)))],
     &[("rotate", "Rotate", "Q", Some(Action::Tool(Tool::Rotate))), ("follow-me", "Follow Me", "", None)],
     &[("scale", "Scale", "S", Some(Action::Tool(Tool::Scale))), ("offset", "Offset", "F", Some(Action::Tool(Tool::Offset)))],
-    &[("tape-measure", "Tape Measure", "T", None), ("dimensions", "Dimensions", "", None)],
+    &[("tape-measure", "Tape Measure", "T", Some(Action::Tool(Tool::TapeMeasure))), ("dimensions", "Dimensions", "", None)],
     &[("protractor", "Protractor", "", None), ("text", "Text", "", None)],
     &[("axes", "Axes", "", None)],
     &[("orbit", "Orbit", "O", Some(Action::Tool(Tool::Orbit))), ("pan", "Pan", "H", Some(Action::Tool(Tool::Pan)))],
@@ -304,6 +306,7 @@ pub struct App {
     mover: MoveTool,
     rotate: RotateTool,
     scale: ScaleTool,
+    tape: TapeTool,
     /// The cursor's inference while a drawing tool is active.
     inference: Option<Inference>,
     /// Shift or Alt was down in the last frame.
@@ -381,6 +384,7 @@ impl Default for App {
             mover: MoveTool::default(),
             rotate: RotateTool::default(),
             scale: ScaleTool::default(),
+            tape: TapeTool::default(),
             inference: None,
             lock_held: false,
             copy_tap: Tap::default(),
@@ -468,6 +472,7 @@ pub fn hint(tool: Tool) -> &'static str {
         Tool::Move => MoveTool::default().hint(),
         Tool::Rotate => RotateTool::default().hint(),
         Tool::Scale => ScaleTool::default().hint(),
+        Tool::TapeMeasure => TapeTool::default().hint(),
         Tool::Select => "Select objects. Shift to extend select. Drag mouse to select multiple.",
         Tool::Lasso => {
             "Drag a loop around objects: clockwise selects what is inside, counter-clockwise what it touches. Shift = Toggle, Alt = Add, Shift+Alt = Subtract."
@@ -989,6 +994,7 @@ impl App {
             || self.mover.from().is_some()
             || self.rotate.plane().is_some()
             || self.scale.line().is_some()
+            || self.tape.busy()
             || self.outline.is_some()
             || self.marked.is_some()
             || !self.typed.is_empty()
@@ -1182,13 +1188,14 @@ impl App {
             Tool::Move => self.mover.hint(),
             Tool::Rotate => self.rotate.hint(),
             Tool::Scale => self.scale.hint(),
+            Tool::TapeMeasure => self.tape.hint(),
             t => hint(t),
         }
     }
 
     /// The tool takes values typed into the Measurements box (MEAS-001).
     fn takes_values(&self) -> bool {
-        matches!(self.tool, Tool::Line | Tool::Shape(_) | Tool::PushPull | Tool::Offset | Tool::Move | Tool::Rotate | Tool::Scale)
+        matches!(self.tool, Tool::Line | Tool::Shape(_) | Tool::PushPull | Tool::Offset | Tool::Move | Tool::Rotate | Tool::Scale | Tool::TapeMeasure)
     }
 
     /// The tool's next point starts from: the line's start, or the shape's last click.
@@ -1197,6 +1204,7 @@ impl App {
             Tool::Shape(_) => self.shape.clicks().last().copied(),
             Tool::Move => self.mover.from(),
             Tool::Rotate => self.rotate.plane().map(|p| p.0),
+            Tool::TapeMeasure => self.tape.start(),
             _ => self.line.start,
         }
     }
@@ -1252,6 +1260,31 @@ impl App {
         self.engine.clear_locks();
     }
 
+    /// Adds guide `g` to the edit context, as one undo step (GUIDE-001).
+    fn place(&mut self, g: GuideItem) {
+        self.work.guides.push(g);
+        self.commit(g.name());
+    }
+
+    /// Scales everything in the edit context by `k` about its own origin, as one undo step (GUIDE-009).
+    fn resize(&mut self, k: f64) {
+        self.command("Resize", |m, d| {
+            m.defs[d] = m.defs[d].mapped(&DAffine3::from_scale(DVec3::splat(k)));
+            m.touch(d);
+        });
+    }
+
+    /// Applies what the Tape Measure's click or typed value came to; returns whether it completed something.
+    fn tape_result(&mut self, result: Result<Option<Outcome>, &'static str>) -> bool {
+        self.error = result.err();
+        match result {
+            Ok(Some(Outcome::Guide(g))) => self.place(g),
+            Ok(Some(Outcome::Resize(k))) => self.resize(k),
+            _ => {}
+        }
+        matches!(result, Ok(Some(_)))
+    }
+
     /// Enter in the Measurements box: applies the typed value to the active tool.
     fn apply_typed(&mut self) {
         if matches!(self.tool, Tool::Move | Tool::Rotate | Tool::Scale) {
@@ -1303,6 +1336,15 @@ impl App {
             }
             return;
         }
+        if self.tool == Tool::TapeMeasure {
+            let result = self.tape.typed(&self.typed);
+            self.typed_bad = !self.tape_result(result);
+            if !self.typed_bad {
+                self.line_moved();
+                self.typed.clear();
+            }
+            return;
+        }
         if let Tool::Shape(s) = self.tool {
             let typed = self.shape.typed(&mut self.work.mesh, &self.typed);
             match typed {
@@ -1344,6 +1386,7 @@ impl App {
         self.mover.escape();
         self.rotate.escape();
         self.scale.escape();
+        self.tape.escape();
         self.error = None;
         self.marked = None;
         self.outline = None;
@@ -1368,7 +1411,7 @@ impl App {
                     self.push.forget();
                     self.push.copy = false;
                     self.offset.forget();
-                    (self.mover, self.rotate, self.scale) = Default::default();
+                    (self.mover, self.rotate, self.scale, self.tape) = Default::default();
                     self.error = None;
                     if let Tool::Shape(s) = t {
                         self.shape = ShapeTool::new(s);
@@ -1701,7 +1744,7 @@ impl App {
                             ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_))));
                         }
                         _ if m.ctrl || m.command || m.alt => {}
-                        // Line, Arc and 2 Point Arc lock directions with the arrows (modeler-ux.md, Tools).
+                        // Line, Move, Arc, 2 Point Arc and Tape Measure lock directions with the arrows (modeler-ux.md, Tools).
                         // Rotate's arrows lock the protractor's plane; again, they free it (XFORM-008).
                         _ if arrow.is_some() && self.tool == Tool::Rotate => {
                             let n = match key {
@@ -1712,7 +1755,7 @@ impl App {
                             };
                             self.rotate.locked = (self.rotate.locked != Some(n)).then_some(n);
                         }
-                        _ if arrow.is_some() && matches!(self.tool, Tool::Line | Tool::Move | Tool::Shape(Shape::Arc | Shape::TwoPointArc)) => {
+                        _ if arrow.is_some() && matches!(self.tool, Tool::Line | Tool::Move | Tool::TapeMeasure | Tool::Shape(Shape::Arc | Shape::TwoPointArc)) => {
                             let toward = self.inference.as_ref().map_or(DVec3::ZERO, |i| i.point);
                             self.engine.arrow(arrow.expect("matched"), toward);
                         }
@@ -1731,6 +1774,7 @@ impl App {
                                 (Key::M, false) => Action::Tool(Tool::Move),
                                 (Key::Q, false) => Action::Tool(Tool::Rotate),
                                 (Key::S, false) => Action::Tool(Tool::Scale),
+                                (Key::T, false) => Action::Tool(Tool::TapeMeasure),
                                 (Key::O, false) => Action::Tool(Tool::Orbit),
                                 (Key::H, false) => Action::Tool(Tool::Pan),
                                 (Key::Z, false) => Action::Tool(Tool::Zoom),
@@ -1900,6 +1944,8 @@ impl App {
             Tool::Line if !self.typed.is_empty() => ("Length", self.typed.clone()),
             Tool::PushPull if !self.typed.is_empty() => ("Distance", self.typed.clone()),
             Tool::PushPull => ("Distance", format_length(self.push.shown().abs())),
+            Tool::TapeMeasure if !self.typed.is_empty() => ("Length", self.typed.clone()),
+            Tool::TapeMeasure => ("Length", format_length(self.tape.shown())),
             Tool::Offset if !self.typed.is_empty() => ("Distance", self.typed.clone()),
             Tool::Offset => ("Distance", format_length(self.offset.shown())),
             Tool::Move | Tool::Rotate | Tool::Scale => {
@@ -2073,6 +2119,7 @@ impl App {
             Tool::Move => self.move_input(ui, &response, latest, mods, time),
             Tool::Rotate => self.rotate_input(ui, &response, latest, time),
             Tool::Scale => self.scale_input(ui, &response, latest, mods, time),
+            Tool::TapeMeasure => self.tape_input(ui, &response, latest, time),
             Tool::SectionPlane => self.section_input(ui, &response, latest),
             _ => {}
         }
@@ -2089,6 +2136,11 @@ impl App {
                 Tool::PushPull => self.push.copy = !self.push.copy,
                 Tool::Move => self.mover.copy = !self.mover.copy,
                 Tool::Rotate => self.rotate.copy = !self.rotate.copy,
+                // The Tape Measure's next mode (GUIDE-006).
+                Tool::TapeMeasure => {
+                    self.escape();
+                    self.tape.mode = self.tape.mode.next();
+                }
                 _ => {}
             }
         }
@@ -2218,6 +2270,36 @@ impl App {
         if self.rotate.copy {
             Self::copy_mark(painter, pos);
         }
+        if self.inference.as_ref() != Some(&inf) {
+            ui.ctx().request_repaint();
+        }
+        self.inference = Some(inf);
+    }
+
+    /// The Tape Measure's pointer input: clicks place guides or measure (GUIDE-007..GUIDE-009).
+    fn tape_input(&mut self, ui: &egui::Ui, response: &egui::Response, pointer: Option<Pos2>, time: f64) {
+        let Some(pos) = pointer.filter(|p| self.viewport.contains(*p)) else { return };
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(DWELL));
+        let inf = self.infer(pos, time, false);
+        self.tape.hover(inf.point);
+        if response.hovered() && ui.input(|i| i.pointer.primary_pressed()) {
+            let result = self.tape.click(inf.point, inf.along);
+            self.tape_result(result);
+            // Refused, the start point and a lock on it stay (INF-011).
+            if result.is_ok() {
+                self.line_moved();
+            }
+        }
+        let painter = ui.painter();
+        if let Some(g) = self.tape.preview() {
+            self.draw_guide(painter, &g);
+        }
+        if let Some(a) = self.tape.start()
+            && let (Some(a), Some(b)) = (self.to_screen(a), self.to_screen(self.tape.end()))
+        {
+            painter.line_segment([a, b], Stroke::new(1.5, Color32::BLACK));
+        }
+        self.draw_inference(painter, &inf, pos);
         if self.inference.as_ref() != Some(&inf) {
             ui.ctx().request_repaint();
         }
@@ -5031,5 +5113,141 @@ mod tests {
         assert_eq!(h.app.steps.names(), (Some("Delete Guides"), None));
         h.app.undo(false);
         assert_eq!(h.app.work.guides.len(), 2);
+    }
+
+    // GUIDE-006
+    #[test]
+    fn guide_006_t_key_button_menu_modes_and_hints() {
+        let mut h = Harness::new();
+        h.key(Key::T, Modifiers::NONE);
+        assert_eq!(h.app.tool, Tool::TapeMeasure);
+        assert_eq!(find("Tape Measure").3, Some(Action::Tool(Tool::TapeMeasure)));
+        assert!(TOOLS_MENU.contains(&"Tape Measure"));
+        assert_eq!(h.app.measurement(), ("Length", "0 mm".to_owned()));
+        assert!(h.app.hint().contains("guide line"), "{}", h.app.hint());
+        for mode in ["guide point", "measurement", "guide line"] {
+            tap_copy(&mut h);
+            assert!(h.app.hint().contains(mode), "{}", h.app.hint());
+        }
+        h.click_at(DVec3::ZERO);
+        assert!(h.app.tape.start().is_some());
+        h.key(Key::Escape, Modifiers::NONE);
+        assert!(h.app.tape.start().is_none() && h.app.tool == Tool::TapeMeasure);
+    }
+
+    /// The one guide line in the edit context runs along X through `p`.
+    fn one_line_along_x(h: &Harness, p: DVec3) -> bool {
+        matches!(h.app.work.guides[..], [GuideItem::Line { origin, dir }] if origin.distance(p) < 1.0 && dir.cross(DVec3::X).length() < 1e-9)
+    }
+
+    // GUIDE-007
+    #[test]
+    fn guide_007_a_guide_line_parallel_to_an_edge() {
+        let mut h = Harness::new();
+        ground_rect(&mut h, &[]);
+        h.key(Key::T, Modifiers::NONE);
+        let (on_edge, up) = (DVec3::new(300.0, 0.0, 0.0), DVec3::new(300.0, 250.0, 0.0));
+        h.click_at(on_edge);
+        h.hover(DVec3::new(300.0, 100.0, 0.0));
+        h.type_text("250");
+        assert_eq!(h.app.measurement(), ("Length", "250".to_owned()));
+        h.key(Key::Enter, Modifiers::NONE);
+        assert!(one_line_along_x(&h, up), "{:?}", h.app.work.guides);
+        assert_eq!(h.app.steps.names(), (Some("Guide Line"), None));
+        h.app.undo(false);
+        assert!(h.app.work.guides.is_empty());
+
+        h.click_at(on_edge);
+        h.click_at(up);
+        assert!(one_line_along_x(&h, up), "{:?}", h.app.work.guides);
+        h.app.undo(false);
+
+        h.click_at(on_edge);
+        h.click_at(on_edge);
+        assert_eq!(h.app.hint(), "Click away from the start point.");
+        assert!(h.app.work.guides.is_empty());
+    }
+
+    // GUIDE-006, INF-011
+    #[test]
+    fn guide_006_arrows_lock_the_tape_to_an_axis() {
+        let mut h = Harness::new();
+        h.app.camera.set_view(StandardView::Top);
+        h.key(Key::T, Modifiers::NONE);
+        h.click_at(DVec3::ZERO);
+        h.key(Key::ArrowRight, Modifiers::NONE);
+        h.type_text("0");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert!(h.app.typed_bad, "refused, which keeps the lock");
+        h.click_at(DVec3::new(600.0, 300.0, 0.0));
+        assert!(one_line_along_x(&h, DVec3::new(600.0, 0.0, 0.0)), "{:?}", h.app.work.guides);
+    }
+
+    // GUIDE-008
+    #[test]
+    fn guide_008_one_click_makes_a_guide_point() {
+        let mut h = Harness::new();
+        ground_rect(&mut h, &[]);
+        h.key(Key::T, Modifiers::NONE);
+        tap_copy(&mut h);
+        h.click_at(DVec3::new(300.0, 300.0, 0.0));
+        assert!(matches!(h.app.work.guides[..], [GuideItem::Point(p)] if p.distance(DVec3::new(300.0, 300.0, 0.0)) < 1.0));
+        assert_eq!(h.app.steps.names(), (Some("Guide Point"), None));
+    }
+
+    fn measure_bottom_edge(h: &mut Harness) {
+        h.key(Key::T, Modifiers::NONE);
+        tap_copy(h);
+        tap_copy(h);
+        h.click_at(DVec3::ZERO);
+        h.click_at(DVec3::new(1000.0, 0.0, 0.0));
+        assert_eq!(h.app.measurement().1, "1000 mm");
+    }
+
+    // GUIDE-009
+    #[test]
+    fn guide_009_a_typed_length_resizes_the_model() {
+        let mut h = Harness::new();
+        ground_rect(&mut h, &[]);
+        let before = h.app.work.mesh.clone();
+        h.key(Key::T, Modifiers::NONE);
+        tap_copy(&mut h);
+        tap_copy(&mut h);
+        h.type_text("5");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert!(h.app.typed_bad && h.app.work.mesh == before, "nothing is measured yet");
+        h.key(Key::Escape, Modifiers::NONE);
+        h.key(Key::Space, Modifiers::NONE);
+
+        measure_bottom_edge(&mut h);
+        h.type_text("2m");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert!(has_vertex(&h, DVec3::new(2000.0, 1600.0, 0.0)) && has_vertex(&h, DVec3::new(2000.0, 0.0, 0.0)));
+        assert_eq!(h.app.steps.names(), (Some("Resize"), None));
+        h.app.undo(false);
+        assert_eq!(h.app.work.mesh, before);
+    }
+
+    // GUIDE-009
+    #[test]
+    fn guide_009_inside_a_group_only_the_group_is_resized() {
+        let mut h = Harness::new();
+        grouped(&mut h, true);
+        h.app.work.mesh.add_edge(DVec3::new(0.0, -300.0, 0.0), DVec3::new(1000.0, -300.0, 0.0));
+        h.app.mesh_changed();
+        let outside = h.app.model.defs[ROOT].mesh.clone();
+        h.app.enter(0);
+        measure_bottom_edge(&mut h);
+        h.type_text("500");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert!(has_vertex(&h, DVec3::new(500.0, 400.0, 0.0)));
+        assert_eq!(h.app.path, [0], "the group stays open");
+        assert_eq!(h.app.model.defs[ROOT].mesh, outside);
+        h.app.undo(false);
+        assert!(has_vertex(&h, DVec3::new(1000.0, 800.0, 0.0)) && h.app.path == [0]);
+        h.app.run(Action::Tool(Tool::Select));
+        measure_bottom_edge(&mut h);
+        h.key(Key::Escape, Modifiers::NONE);
+        assert_eq!((h.app.measurement().1.as_str(), h.app.path.len()), ("0 mm", 1), "Esc forgets the distance before it closes the group");
     }
 }

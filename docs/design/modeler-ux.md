@@ -94,7 +94,7 @@ Navigation works in the middle of any tool operation without cancelling it.
 | Move | M | Ctrl copies (repeatedly); Shift locks the current inference; Alt auto-folds; arrows lock direction | Distance; after a copy, `5x` copies in a row or `/5` copies in between |
 | Rotate | Q | Ctrl rotates a copy; arrows lock the rotation plane | Angle, or a slope such as `3:12`; after a copy, `5x` or `/5` |
 | Scale | S | Ctrl scales about the centre; Shift toggles uniform | Factor (`1.5`), or a length with a unit (`10m`) |
-| Tape Measure | T | Ctrl toggles making a guide; arrows lock direction | After measuring, a length resizes the model, or the group being edited, to make that distance the typed length |
+| Tape Measure | T | Ctrl cycles Guide Line, Guide Point and Measure modes; arrows lock direction | After measuring, a length resizes the model, or the group being edited, to make that distance the typed length |
 | Protractor | | Ctrl toggles making a guide; arrows lock the rotation plane | Angle |
 | Dimensions | | | |
 | Text | | | |
@@ -105,7 +105,7 @@ Navigation works in the middle of any tool operation without cancelling it.
 
 Offset does not yet build the Alt overlap its row lists; the tool offsets a face without overlapping the result.
 
-Hiding guides and selecting single guides are not built; Edit > Delete Guides removes them all.
+Hiding guides and selecting single guides are not built; Edit > Delete Guides removes them all. The Tape Measure does not measure an edge under a hovering cursor, and resizes without asking first, as Undo takes it back.
 
 Every drawing tool closes a coplanar loop into a face. Drawing an edge across a face splits it. Pushing a face down onto a parallel face behind it cuts a hole through.
 

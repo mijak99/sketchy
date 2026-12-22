@@ -1,6 +1,7 @@
 //! sketchy: the app shell. `sketchy --screenshot <file.png>` renders one frame
 //! offscreen and saves it instead of opening a window.
 
+mod guides;
 mod icons;
 mod line;
 mod offset;
@@ -560,5 +561,45 @@ mod tests {
         app.run(ui::Action::ZoomExtents);
         screenshot(OUT, &mut app, vec![vec![]]);
         assert_eq!(app.model.scenes.len(), 2);
+    }
+
+    /// A rectangle with a guide line 400 mm in from an edge and a guide point placed by the Tape
+    /// Measure, and a second guide line being placed; saves target/guides.png for a look against
+    /// modeler-ux.md.
+    #[test]
+    #[ignore = "needs a GPU; writes target/guides.png"]
+    fn guides_screenshot() {
+        const OUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/guides.png");
+        let mut app = ui::App::default();
+        let p = [(0.0, 0.0), (2000.0, 0.0), (2000.0, 1500.0), (0.0, 1500.0), (0.0, 0.0)];
+        app.work.mesh.add_polyline(&p.map(|(x, y)| dvec3(x, y, 0.0)), None);
+        app.mesh_changed();
+        screenshot(OUT, &mut app, vec![]);
+        let key = |key| [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }).to_vec();
+        let tap = || {
+            let m = if cfg!(target_os = "macos") { Modifiers::ALT } else { Modifiers::CTRL };
+            [vec![Event::ModifiersChanged(m)], vec![Event::ModifiersChanged(Modifiers::NONE)]]
+        };
+        let mut frames = vec![key(Key::T)];
+        let click = |frames: &mut Vec<Vec<Event>>, p: glam::DVec3| {
+            let pos = app.to_screen(p).expect("in view");
+            frames.push(vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frames.push(vec![Event::PointerMoved(pos), Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+            }
+        };
+        click(&mut frames, dvec3(700.0, 0.0, 0.0));
+        frames.push(vec![Event::PointerMoved(app.to_screen(dvec3(700.0, 200.0, 0.0)).expect("in view"))]);
+        frames.push(vec![Event::Text("400".into())]);
+        frames.push(key(Key::Enter));
+        frames.extend(tap());
+        click(&mut frames, dvec3(1500.0, 1000.0, 0.0));
+        frames.extend(tap());
+        frames.extend(tap());
+        click(&mut frames, dvec3(0.0, 600.0, 0.0));
+        frames.push(vec![Event::PointerMoved(app.to_screen(dvec3(-500.0, 700.0, 0.0)).expect("in view"))]);
+        frames.push(vec![]);
+        screenshot(OUT, &mut app, frames);
+        assert_eq!(app.work.guides.len(), 2);
     }
 }

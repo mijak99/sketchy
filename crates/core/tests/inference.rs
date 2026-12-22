@@ -418,6 +418,8 @@ fn guide_003_along_is_the_direction_of_the_edge_under_the_cursor() {
     let i = top(&mut e, &m, dvec3(300.0, 20.0, 0.0));
     assert_eq!(i.kind, Kind::OnEdge);
     assert!(i.along.unwrap().cross(DVec3::X).length() < 1e-9);
+    let i = top(&mut e, &m, dvec3(500.0, 0.0, 0.0));
+    assert_eq!((i.kind, i.along), (Kind::Midpoint, Some(DVec3::X)));
     assert_eq!(top(&mut e, &m, DVec3::ZERO).along, None, "an endpoint has no direction");
 }
 

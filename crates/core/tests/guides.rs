@@ -1,7 +1,7 @@
 //! Guides in the model (docs/specs/guides.md).
 
 use glam::{DAffine3, DVec3, dvec3};
-use sketchy_core::guide::GuideItem;
+use sketchy_core::guide::{GuideItem, offset_end, tape_line};
 use sketchy_core::model::{Definition, Instance, Model, ROOT};
 use sketchy_core::section::SectionPlane;
 
@@ -32,4 +32,17 @@ fn guide_001_explode_moves_guides_into_the_parent() {
     model.defs[ROOT].instances.push(Instance { def: 1, transform: DAffine3::from_translation(dvec3(0.0, 50.0, 0.0)), tag: 0 });
     model.explode(ROOT, 0);
     assert_eq!(model.defs[ROOT].guides, [GuideItem::Point(dvec3(1.0, 50.0, 0.0))]);
+}
+
+// GUIDE-007
+#[test]
+fn guide_007_a_guide_line_parallel_to_an_edge_or_through_two_points() {
+    let end = offset_end(DVec3::ZERO, Some(DVec3::X), dvec3(700.0, 300.0, 50.0));
+    assert_eq!(end, dvec3(0.0, 300.0, 50.0));
+    assert_eq!(offset_end(DVec3::ZERO, None, dvec3(700.0, 300.0, 50.0)), dvec3(700.0, 300.0, 50.0));
+    let up = dvec3(0.0, 300.0, 0.0);
+    assert_eq!(tape_line(DVec3::ZERO, Some(DVec3::X), up), Some(GuideItem::Line { origin: up, dir: DVec3::X }));
+    let top = dvec3(0.0, 0.0, 1000.0);
+    assert_eq!(tape_line(DVec3::ZERO, None, top), Some(GuideItem::Line { origin: top, dir: DVec3::Z }));
+    assert_eq!(tape_line(top, Some(DVec3::X), top), None);
 }

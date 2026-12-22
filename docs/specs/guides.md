@@ -34,3 +34,29 @@ The guides of every definition drawn SHALL show: a guide line as a thin dashed g
 ### GUIDE-005: Delete Guides
 Status: approved
 Edit > Delete Guides, and the search command of the same name, SHALL remove every guide in the model as one undo step named Delete Guides. With no guides in the model it SHALL do nothing.
+
+### GUIDE-006: Starting the Tape Measure
+Status: approved
+The T key, the toolbar button and the Tools menu item SHALL make Tape Measure the active tool; changing to it from another tool SHALL start it in Guide Line mode. A tap of Ctrl (Option on macOS) SHALL go to the next of its modes, Guide Line, Guide Point and Measure, and drop a start point. The status bar SHALL say what a click does in the mode. The Measurements box SHALL be labelled Length and show the distance from the start point, or the one last measured. With a start point, the arrow keys SHALL lock directions (INF-011). Esc SHALL drop the start point and the distance measured.
+
+### GUIDE-007: Guide lines
+Status: approved
+In Guide Line mode the first click SHALL set the start point. When it lies on an edge, other than at an end or a crossing, or on a guide line, the guide SHALL be parallel to that line, following the cursor straight out from it; otherwise the guide SHALL run through the start point and the cursor. The guide SHALL show as a preview, with the distance from the start point. A second click SHALL place it as one undo step named Guide Line. A typed length SHALL place it that far from the start point, on the cursor's side. A second click on the start point SHALL be refused with "Click away from the start point.".
+
+#### Scenario: A line 250 mm from an edge
+- GIVEN Guide Line mode and a 1000 mm edge along the red axis from the origin
+- WHEN the user clicks the edge at (300, 0, 0), moves the cursor to its green side and types 250
+- THEN a guide line runs through (300, 250, 0) along the red axis
+
+### GUIDE-008: Guide points
+Status: approved
+In Guide Point mode a click SHALL make a guide point at the inferred point, as one undo step named Guide Point.
+
+### GUIDE-009: Measuring and resizing
+Status: approved
+In Measure mode two clicks SHALL measure the distance between them, which SHALL stay in the Measurements box until the next click or Esc. Measuring nothing SHALL be refused with "Nothing to measure.". A length typed after measuring SHALL scale everything in the edit context, its geometry, groups, components, section planes and guides, uniformly about the context's own origin so that the distance measured becomes that length, as one undo step named Resize. A value typed before anything is measured SHALL show red and change nothing.
+
+#### Scenario: Giving an edge its true length
+- GIVEN a 1000 mm edge measured in Measure mode
+- WHEN the user types 2m
+- THEN the edge is 2000 mm long and everything else in the model has doubled in size with it
