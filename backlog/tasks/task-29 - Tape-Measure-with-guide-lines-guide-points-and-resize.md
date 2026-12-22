@@ -1,10 +1,10 @@
 ---
 id: TASK-29
 title: Tape Measure with guide lines, guide points and resize
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-20T13:01:00Z'
-updated_date: '2026-12-22T23:52:00Z'
+updated_date: '2026-12-22T23:56:00Z'
 labels:
   - feat
 dependencies:
@@ -19,9 +19,9 @@ Tape Measure (T): three modes cycled by a Ctrl tap: Guide Line (default; a guide
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Tape Measure (T) has three modes cycled by a Ctrl tap: Guide Line (default), Guide Point and Measure; arrows lock direction
-- [ ] #2 Guide Line mode: click a start point (on an edge or guide for a parallel guide), move away, click or type a distance: a guide line; Guide Point mode: one click makes a guide point; each is one undo step
-- [ ] #3 Measure mode: two clicks show the distance; a typed length after measuring resizes the model, or the open group, as one undo step named Resize
+- [x] #1 Tape Measure (T) has three modes cycled by a Ctrl tap: Guide Line (default), Guide Point and Measure; arrows lock direction
+- [x] #2 Guide Line mode: click a start point (on an edge or guide for a parallel guide), move away, click or type a distance: a guide line; Guide Point mode: one click makes a guide point; each is one undo step
+- [x] #3 Measure mode: two clicks show the distance; a typed length after measuring resizes the model, or the open group, as one undo step named Resize
 <!-- AC:END -->
 
 ## Definition of Done
@@ -92,4 +92,16 @@ Step 6. Verify and finish: cargo build; cargo test; cargo clippy --all-targets -
 Triage: feat (label set). Spec required (GUIDE-006..009 appended to docs/specs/guides.md, modeler-ux.md and interaction.md edits). No ADR. Risk: ambiguity low (decisions in the plan, from SketchUp's help pages), impact radius medium (a new tool, the resize touches the whole edit context), reversibility easy (one undo step), UI impact new (a tool with three modes).
 
 Split from TASK-22; depends on it for guides, Inference::along, Engine::guides and draw_guide. Deliberately not built (ponytail): hover-to-measure, the resize confirmation dialog, retyping a finished guide.
+
+Implemented per plan. Changes from the plan after review:
+- A start point at an edge's midpoint also gives a parallel guide (Inference::along is set for Midpoint); at an endpoint or crossing the guide runs through two points, and GUIDE-007 says so.
+- A refused click or value keeps the start point and an arrow-key lock.
+- Esc clears a measured distance before it closes an open group.
+Not fixed: a typed length of about 200 digits overflows the resize; Undo takes it back.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Tape Measure (T, toolbar, Tools menu, search) with three modes cycled by a Ctrl tap: Guide Line (parallel to an edge or guide, or through two points; click or typed distance), Guide Point, and Measure (a typed length afterwards resizes the model or the open group, one undo step Resize). Arrows lock directions. Specs GUIDE-006..009. Full test suite, clippy and devkit check pass; independent review had no blockers and its should-fix findings were fixed. Tried in the real renderer through a scripted run (the ignored test guides_screenshot, writes target/guides.png): parallel guide, guide point and preview look right. Not tried by hand with a mouse in the running app.
+<!-- SECTION:FINAL_SUMMARY:END -->
