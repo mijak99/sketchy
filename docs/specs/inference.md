@@ -41,7 +41,7 @@ Hovering over an endpoint, midpoint or intersection for 0.25 s SHALL make it the
 
 ### INF-007: Intersections
 Status: approved
-Where an axis, parallel, perpendicular or from-point line crosses an edge within 10 pixels of the cursor, the cursor SHALL snap to the crossing (Intersection). Where two such lines cross within 10 pixels of the cursor, it SHALL snap to their crossing and show both lines.
+Where an axis, parallel, perpendicular, from-point or guide line crosses an edge within 10 pixels of the cursor, the cursor SHALL snap to the crossing (Intersection). Where two such lines cross within 10 pixels of the cursor, it SHALL snap to their crossing and show both lines.
 
 #### Scenario: Along the red axis to an edge
 - GIVEN an edge along the green direction at x = 1000 and a line started at (0, 100, 0)
@@ -50,7 +50,7 @@ Where an axis, parallel, perpendicular or from-point line crosses an edge within
 
 ### INF-008: Ranking
 Status: approved
-When several inferences are within reach, the cursor SHALL take, in this order: an endpoint or midpoint, an intersection with an edge, a point on an edge, the crossing of two lines, one line (axis, parallel, perpendicular or from point), a point on a face. Within one rank the inference nearest the cursor on screen SHALL win. A point that also lies on an axis, parallel, perpendicular or from-point line SHALL show that line as well.
+When several inferences are within reach, the cursor SHALL take, in this order: an endpoint, midpoint or guide point, an intersection with an edge, a point on an edge, the crossing of two lines, one line (axis, parallel, perpendicular, from point or guide), a point on a face. Within one rank the inference nearest the cursor on screen SHALL win. A point that also lies on an axis, parallel, perpendicular or from-point line SHALL show that line as well. A guide line along an axis, parallel or perpendicular line from the reference point SHALL give way to it.
 
 ### INF-009: Without an inference
 Status: approved
@@ -58,7 +58,7 @@ With nothing to snap to, the point SHALL be where the cursor's ray meets the gro
 
 ### INF-010: Locking the inference
 Status: approved
-Holding Shift (in the Line tool on Windows and Linux, Shift or Alt) SHALL lock the current inference until released: an axis, parallel, perpendicular or from-point line, an edge's line, a face's plane, or the direction from the reference point to an inferred point. While locked, the point SHALL stay on the locked line or plane, at the place nearest the cursor or, when the cursor is on an endpoint, midpoint, intersection or edge, level with that point. A locked line SHALL show thicker.
+Holding Shift (in the Line tool on Windows and Linux, Shift or Alt) SHALL lock the current inference until released: an axis, parallel, perpendicular, from-point or guide line, an edge's line, a face's plane, or the direction from the reference point to an inferred point. While locked, the point SHALL stay on the locked line or plane, at the place nearest the cursor or, when the cursor is on an endpoint, midpoint, intersection or edge, level with that point. A locked line SHALL show thicker.
 
 #### Scenario: Matching a height
 - GIVEN a line started on the ground and the blue axis locked
@@ -71,7 +71,7 @@ With a reference point, the Right, Left and Up arrow keys SHALL lock the red, gr
 
 ### INF-012: Showing the inference
 Status: approved
-The inferred point SHALL show with the marker, colour and tooltip that modeler-ux.md gives for its kind, the lines of linear inferences in their colours, and a from-point line dotted.
+The inferred point SHALL show with the marker, colour and tooltip that modeler-ux.md gives for its kind, including On Guide and Guide Point, the lines of linear inferences in their colours, and a from-point line dotted. A guide line SHALL show as the guide it is, with no further line unless it is locked.
 
 ### INF-013: One frame
 Status: approved

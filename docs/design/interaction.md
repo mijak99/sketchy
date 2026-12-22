@@ -40,6 +40,10 @@ A section plane (`section::SectionPlane`) has an id, an origin and a normal poin
 
 A scene (`model::Scene`) stores a camera, the hidden tag indexes and the active section plane's path and id. Going to a scene sets the tags and the section plane at once and starts a transition, `Camera::lerp` with smoothstep over 2 seconds, advanced each frame; any navigation that records a camera for Previous ends it.
 
+## Guides
+
+A guide (`guide::GuideItem`, a line or a point) lives in `Definition::guides` as a section plane lives in `sections`, so it is moved, saved and undone with its definition. Each frame the app maps the guides of every placement drawn to model coordinates, draws them, and hands them to `Engine::guides`, where points join the point candidates and lines the linear ones.
+
 ## Modifier taps
 
 Copy (Ctrl, Option on macOS) and Move's auto-fold (Alt, Command on macOS) toggle on a tap: the modifier pressed and released with no other key pressed in between. `ui::Tap` watches each frame's modifier state and key events, so Ctrl+Z or Ctrl+C never toggles copying; the app applies a tap to the active tool.

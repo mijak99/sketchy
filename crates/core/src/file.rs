@@ -10,13 +10,16 @@ use std::path::{Path, PathBuf};
 use glam::DAffine3;
 use serde::Deserialize;
 
+use crate::camera::Camera;
 use crate::mesh::Mesh;
-use crate::model::{DefId, Definition, Instance, Model, UNTAGGED};
+use crate::model::{DefId, Definition, Instance, Model, Scene, SectionRef, Tag, UNTAGGED};
+use crate::section::SectionPlane;
 
 pub const MAGIC: &[u8; 8] = b"SKETCHY\0";
 /// The format version this build writes, and the newest it reads (FILE-004). Version 1 files,
-/// from before tags, scenes, section planes and the saved camera, are read too (SCN-009).
-pub const VERSION: u32 = 2;
+/// without tags, scenes, section planes and a saved camera, are read too (SCN-009), and version 2
+/// files, without guides (GUIDE-002).
+pub const VERSION: u32 = 3;
 pub const EXTENSION: &str = "sketchy";
 
 /// The file's bytes for `model` (FILE-004).
@@ -31,6 +34,7 @@ pub fn decode(bytes: &[u8]) -> Result<Model, String> {
     let (version, body) = rest.split_first_chunk::<4>().ok_or("damaged: it ends in its header")?;
     let taken = match u32::from_le_bytes(*version) {
         VERSION => postcard::take_from_bytes::<Model>(body),
+        2 => postcard::take_from_bytes::<ModelV2>(body).map(|(m, rest)| (m.into(), rest)),
         1 => postcard::take_from_bytes::<ModelV1>(body).map(|(m, rest)| (m.into(), rest)),
         v if v > VERSION => {
             return Err(format!("saved in format version {v} by a newer sketchy; this one reads up to version {VERSION}, so open it with a newer sketchy"));
@@ -117,9 +121,39 @@ impl From<ModelV1> for Model {
     fn from(m: ModelV1) -> Model {
         let defs = m.defs.into_iter().map(|d| {
             let instances = d.instances.into_iter().map(|i| Instance { def: i.def, transform: i.transform, tag: UNTAGGED }).collect();
-            Definition { name: d.name, group: d.group, mesh: d.mesh, instances, sections: Vec::new(), version: d.version }
+            Definition { name: d.name, group: d.group, mesh: d.mesh, instances, sections: Vec::new(), guides: Vec::new(), version: d.version }
         });
         Model { defs: defs.collect(), versions: m.versions, ..Model::default() }
+    }
+}
+
+/// The model as format version 2 wrote it. The order of the fields is the file's.
+#[derive(Deserialize)]
+struct ModelV2 {
+    defs: Vec<DefinitionV2>,
+    versions: u64,
+    tags: Vec<Tag>,
+    scenes: Vec<Scene>,
+    active_section: Option<SectionRef>,
+    camera: Option<Camera>,
+}
+
+#[derive(Deserialize)]
+struct DefinitionV2 {
+    name: String,
+    group: bool,
+    mesh: Mesh,
+    instances: Vec<Instance>,
+    sections: Vec<SectionPlane>,
+    version: u64,
+}
+
+impl From<ModelV2> for Model {
+    fn from(m: ModelV2) -> Model {
+        let defs = m.defs.into_iter().map(|d| {
+            Definition { name: d.name, group: d.group, mesh: d.mesh, instances: d.instances, sections: d.sections, guides: Vec::new(), version: d.version }
+        });
+        Model { defs: defs.collect(), versions: m.versions, tags: m.tags, scenes: m.scenes, active_section: m.active_section, camera: m.camera }
     }
 }
 

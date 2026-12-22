@@ -8,6 +8,7 @@ use glam::DAffine3;
 use serde::{Deserialize, Serialize};
 
 use crate::camera::Camera;
+use crate::guide::GuideItem;
 use crate::mesh::{EdgeId, FaceId, Mesh};
 use crate::section::SectionPlane;
 use crate::transform::Items;
@@ -57,6 +58,8 @@ pub struct Definition {
     pub instances: Vec<Instance>,
     /// Section planes placed in it (SCN-006).
     pub sections: Vec<SectionPlane>,
+    /// Guide lines and points placed in it (GUIDE-001).
+    pub guides: Vec<GuideItem>,
     /// Changes whenever `mesh` does, so its index and GPU buffers know to rebuild.
     pub version: u64,
 }
@@ -69,7 +72,8 @@ impl Definition {
         }
         let instances = self.instances.iter().map(|i| Instance { transform: *t * i.transform, ..i.clone() }).collect();
         let sections = self.sections.iter().map(|s| s.mapped(t)).collect();
-        Definition { name: self.name.clone(), group: self.group, mesh: self.mesh.mapped(t), instances, sections, version: self.version }
+        let guides = self.guides.iter().map(|g| g.mapped(t)).collect();
+        Definition { name: self.name.clone(), group: self.group, mesh: self.mesh.mapped(t), instances, sections, guides, version: self.version }
     }
 }
 
@@ -223,7 +227,7 @@ impl Model {
         moved.sort_unstable();
         moved.dedup();
         let instances = moved.iter().rev().map(|&i| self.defs[parent].instances.remove(i)).collect::<Vec<_>>().into_iter().rev().collect();
-        self.defs.push(Definition { name, group, mesh, instances, sections: Vec::new(), version: 0 });
+        self.defs.push(Definition { name, group, mesh, instances, sections: Vec::new(), guides: Vec::new(), version: 0 });
         let d = self.defs.len() - 1;
         self.touch(d);
         self.touch(parent);
@@ -249,9 +253,11 @@ impl Model {
         let mesh = def.mesh.mapped(&inst.transform);
         let kids: Vec<Instance> = def.instances.iter().map(|k| Instance { transform: inst.transform * k.transform, ..k.clone() }).collect();
         let sections: Vec<SectionPlane> = def.sections.iter().map(|s| s.mapped(&inst.transform)).collect();
+        let guides: Vec<GuideItem> = def.guides.iter().map(|g| g.mapped(&inst.transform)).collect();
         self.defs[parent].mesh.merge(&mesh);
         self.defs[parent].instances.extend(kids);
         self.defs[parent].sections.extend(sections);
+        self.defs[parent].guides.extend(guides);
         self.touch(parent);
     }
 }

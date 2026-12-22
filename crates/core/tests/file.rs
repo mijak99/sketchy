@@ -5,10 +5,11 @@ use std::fs;
 use std::path::PathBuf;
 
 use glam::{DAffine3, DVec3, dvec3};
+use sketchy_core::guide::GuideItem;
 use sketchy_core::file::{self, MAGIC, VERSION, decode, encode, read, recovery};
-use sketchy_core::mesh::{Curve, EdgeId, FaceId};
+use sketchy_core::mesh::{Curve, EdgeId, FaceId, Mesh};
 use sketchy_core::camera::Camera;
-use sketchy_core::model::{Instance, Model, ROOT, Scene, Tag};
+use sketchy_core::model::{Instance, Model, ROOT, Scene, SectionRef, Tag};
 use sketchy_core::section::SectionPlane;
 use sketchy_core::transform::Items;
 
@@ -79,18 +80,73 @@ fn scn_009_tags_scenes_section_planes_and_the_camera_are_saved() {
     assert_eq!(encode(&back), encode(&model));
 }
 
+// GUIDE-002, FILE-005
+#[test]
+fn guide_002_guides_are_saved() {
+    let mut model = model();
+    model.defs[ROOT].guides = vec![GuideItem::Line { origin: dvec3(1.0, 2.0, -0.0), dir: DVec3::Y }, GuideItem::Point(dvec3(0.1, 0.2, 0.3))];
+    model.defs[1].guides.push(GuideItem::Point(dvec3(4.0, 5.0, 6.0)));
+    let back = decode(&encode(&model)).unwrap();
+    assert_eq!(back, model);
+    assert_eq!(encode(&back), encode(&model));
+}
+
+/// The model as format version 2 wrote it.
+#[derive(serde::Serialize)]
+struct ModelV2 {
+    defs: Vec<DefV2>,
+    versions: u64,
+    tags: Vec<Tag>,
+    scenes: Vec<Scene>,
+    active_section: Option<SectionRef>,
+    camera: Option<Camera>,
+}
+#[derive(serde::Serialize)]
+struct DefV2 {
+    name: String,
+    group: bool,
+    mesh: Mesh,
+    instances: Vec<Instance>,
+    sections: Vec<SectionPlane>,
+    version: u64,
+}
+
+// GUIDE-002, FILE-004
+#[test]
+fn guide_002_version_2_files_still_open() {
+    let mut model = Model::default();
+    model.defs[ROOT].mesh.add_edge(DVec3::ZERO, dvec3(1000.0, 0.0, 0.0));
+    model.defs[ROOT].sections.push(SectionPlane { id: 1, origin: DVec3::ZERO, normal: DVec3::Y });
+    model.tags.push(Tag { name: "Walls".into(), visible: false });
+    model.active_section = Some((vec![], 1));
+    model.camera = Some(Camera::default());
+    let root = model.defs[ROOT].clone();
+    let old = ModelV2 {
+        defs: vec![DefV2 { name: root.name, group: root.group, mesh: root.mesh, instances: root.instances, sections: root.sections, version: 0 }],
+        versions: 0,
+        tags: model.tags.clone(),
+        scenes: vec![],
+        active_section: model.active_section.clone(),
+        camera: model.camera,
+    };
+    let header = [MAGIC.as_slice(), &2u32.to_le_bytes()].concat();
+    let back = decode(&postcard::to_extend(&old, header).unwrap()).unwrap();
+    assert_eq!(back, model);
+    assert!(back.defs[ROOT].guides.is_empty());
+}
+
 // FILE-004
 #[test]
 fn file_004_header_and_versions() {
     let bytes = encode(&model());
     assert_eq!(&bytes[..8], b"SKETCHY\0");
-    assert_eq!(bytes[8..12], 2u32.to_le_bytes());
-    assert_eq!((MAGIC, VERSION), (b"SKETCHY\0", 2));
+    assert_eq!(bytes[8..12], 3u32.to_le_bytes());
+    assert_eq!((MAGIC, VERSION), (b"SKETCHY\0", 3));
 
     let mut newer = bytes.clone();
     newer[8..12].copy_from_slice(&(VERSION + 1).to_le_bytes());
     let e = decode(&newer).unwrap_err();
-    assert!(e.contains("version 3") && e.contains("up to version 2") && e.contains("newer sketchy"), "{e}");
+    assert!(e.contains("version 4") && e.contains("up to version 3") && e.contains("newer sketchy"), "{e}");
 
     assert_eq!(decode(b"PK\x03\x04 a zip file").unwrap_err(), "not a sketchy document");
     assert!(decode(&bytes[..10]).unwrap_err().starts_with("damaged"));

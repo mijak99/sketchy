@@ -105,6 +105,8 @@ Navigation works in the middle of any tool operation without cancelling it.
 
 Offset does not yet build the Alt overlap its row lists; the tool offsets a face without overlapping the result.
 
+Hiding guides and selecting single guides are not built; Edit > Delete Guides removes them all.
+
 Every drawing tool closes a coplanar loop into a face. Drawing an edge across a face splits it. Pushing a face down onto a parallel face behind it cuts a hole through.
 
 Values are typed straight away, without clicking the Measurements box, and use the document's units unless typed with a suffix (`3m`, `2'6"`). Typing after an operation completes changes that operation.
@@ -123,6 +125,7 @@ While a tool runs, the cursor snaps to the inference with the highest rank and s
 | Circle centre | green dot | Center |
 | Guide point | black dot | Guide Point |
 | On edge | red square | On Edge |
+| On guide | dashed gray line | On Guide |
 | On face | blue diamond | On Face |
 | Along an axis | line in the axis colour | On Red Axis / On Green Axis / On Blue Axis |
 | Parallel or perpendicular to an edge | magenta line | Parallel to Edge / Perpendicular to Edge |

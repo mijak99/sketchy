@@ -4,6 +4,7 @@ use glam::{DAffine3, DVec2, DVec3};
 
 use crate::bvh::{Bvh, line_hits_box};
 use crate::camera::Camera;
+use crate::guide::GuideItem;
 use crate::mesh::{Edge, EdgeId, FaceId, Mesh, TOLERANCE};
 use crate::select::Entity;
 
@@ -17,6 +18,7 @@ pub enum Kind {
     Endpoint,
     Midpoint,
     Intersection,
+    GuidePoint,
     OnEdge,
     OnFace,
     /// Along axis 0, 1 or 2 (red, green, blue) from the reference point.
@@ -25,6 +27,8 @@ pub enum Kind {
     Perpendicular,
     /// Along axis 0, 1 or 2 from the hovered point.
     FromPoint(usize),
+    /// On a guide line.
+    OnGuide,
     /// No inference: a point on the ground, or on a plane facing the camera.
     Free,
 }
@@ -36,6 +40,7 @@ impl Kind {
             Kind::Endpoint => "Endpoint",
             Kind::Midpoint => "Midpoint",
             Kind::Intersection => "Intersection",
+            Kind::GuidePoint => "Guide Point",
             Kind::OnEdge => "On Edge",
             Kind::OnFace => "On Face",
             Kind::Axis(0) => "On Red Axis",
@@ -44,6 +49,7 @@ impl Kind {
             Kind::Parallel => "Parallel to Edge",
             Kind::Perpendicular => "Perpendicular to Edge",
             Kind::FromPoint(_) => "From Point",
+            Kind::OnGuide => "On Guide",
             Kind::Free => "",
         }
     }
@@ -62,6 +68,8 @@ pub struct Inference {
     pub point: DVec3,
     pub kind: Kind,
     pub guides: Vec<Guide>,
+    /// The unit direction of the edge or guide line the point is on, when `kind` says it is on one.
+    pub along: Option<DVec3>,
     /// Held by Shift, Alt or an arrow key.
     pub locked: bool,
     /// What holding Shift would lock.
@@ -79,6 +87,10 @@ struct Line {
 impl Line {
     fn guide(&self, to: DVec3) -> Guide {
         Guide { from: self.origin, to, kind: self.kind }
+    }
+
+    fn along(&self) -> Option<DVec3> {
+        matches!(self.kind, Kind::OnEdge | Kind::OnGuide).then_some(self.dir)
     }
 
     fn project(&self, p: DVec3) -> DVec3 {
@@ -204,6 +216,8 @@ impl RefEdge {
 pub struct Engine {
     /// The tool's reference point, where the current line or move started.
     pub reference: Option<DVec3>,
+    /// The guides shown, in model coordinates (GUIDE-003).
+    pub guides: Vec<GuideItem>,
     lock: Option<Lock>,
     arrow: Option<Arrow>,
     ref_edge: Option<RefEdge>,
@@ -405,8 +419,10 @@ impl Engine {
                 let [a, b] = s.ends(e);
                 [(a, Kind::Endpoint), (b, Kind::Endpoint), ((a + b) / 2.0, Kind::Midpoint)]
             })
+            .chain(self.guides.iter().filter_map(|g| if let GuideItem::Point(p) = *g { Some((p, Kind::GuidePoint)) } else { None }))
             .filter_map(|(p, k)| Some((probe.px(p)?, (p, k))))
-            .filter(|c| c.0 <= RADIUS_PX && !s.occluded(c.1.0))
+            // Guides show through faces, so a guide point is never hidden.
+            .filter(|&(px, (p, k))| px <= RADIUS_PX && (k == Kind::GuidePoint || !s.occluded(p)))
             .collect();
         let edge = s.edge_point(&near);
         let lines = self.lines();
@@ -437,16 +453,16 @@ impl Engine {
 
         let mut inf = if let Some(lock) = self.lock {
             // A point under the cursor moves the locked point level with it.
-            let (point, kind, guides) = match lock {
+            let (point, kind, guides, along) = match lock {
                 Lock::Line(l) => {
                     let p = snapped.map(|q| l.project(q)).or_else(|| s.screen_nearest(l.origin, l.dir).map(|t| l.origin + l.dir * t));
                     let p = p.unwrap_or(l.origin);
                     // Off its point or edge, a direction locked from one is no inference of its own.
                     let kind = match l.kind {
-                        Kind::Endpoint | Kind::Midpoint | Kind::Intersection | Kind::OnEdge => Kind::Free,
+                        Kind::Endpoint | Kind::Midpoint | Kind::Intersection | Kind::GuidePoint | Kind::OnEdge => Kind::Free,
                         k => k,
                     };
-                    (p, kind, vec![Guide { from: l.origin, to: p, kind }])
+                    (p, kind, vec![Guide { from: l.origin, to: p, kind }], Line { kind, ..l }.along())
                 }
                 Lock::Plane { origin, normal } => {
                     let p = match snapped {
@@ -454,10 +470,10 @@ impl Engine {
                         None if s.d.dot(normal).abs() > 1e-12 => s.o + s.d * ((origin - s.o).dot(normal) / s.d.dot(normal)),
                         None => origin,
                     };
-                    (p, Kind::OnFace, Vec::new())
+                    (p, Kind::OnFace, Vec::new(), None)
                 }
             };
-            Inference { point, kind, guides, locked: true, lockable: None }
+            Inference { point, kind, guides, along, locked: true, lockable: None }
         } else if let Some((p, kind)) = point {
             self.point_inference(p, kind, &lines, None)
         } else if let Some((p, l)) = crossing {
@@ -465,16 +481,16 @@ impl Engine {
         } else if let Some((_, p, e)) = edge {
             let [a, b] = s.ends(e);
             let l = Line { origin: a, dir: (b - a).normalize(), kind: Kind::OnEdge };
-            Inference { point: p, kind: Kind::OnEdge, guides: Vec::new(), locked: false, lockable: Some(Lock::Line(l)) }
+            Inference { point: p, kind: Kind::OnEdge, guides: Vec::new(), along: l.along(), locked: false, lockable: Some(Lock::Line(l)) }
         } else if let Some((p, l, m)) = nearest(pairs) {
-            Inference { point: p, kind: l.kind, guides: vec![l.guide(p), m.guide(p)], locked: false, lockable: Some(Lock::Line(l)) }
+            Inference { point: p, kind: l.kind, guides: vec![l.guide(p), m.guide(p)], along: l.along(), locked: false, lockable: Some(Lock::Line(l)) }
         } else if let Some((p, l)) = nearest(linear) {
-            Inference { point: p, kind: l.kind, guides: vec![l.guide(p)], locked: false, lockable: Some(Lock::Line(l)) }
+            Inference { point: p, kind: l.kind, guides: vec![l.guide(p)], along: l.along(), locked: false, lockable: Some(Lock::Line(l)) }
         } else if let Some(((k, f), p)) = s.face_hit() {
             let lock = Lock::Plane { origin: p, normal: parts[k].normal(f) };
-            Inference { point: p, kind: Kind::OnFace, guides: Vec::new(), locked: false, lockable: Some(lock) }
+            Inference { point: p, kind: Kind::OnFace, guides: Vec::new(), along: None, locked: false, lockable: Some(lock) }
         } else {
-            Inference { point: self.free(&s), kind: Kind::Free, guides: Vec::new(), locked: false, lockable: None }
+            Inference { point: self.free(&s), kind: Kind::Free, guides: Vec::new(), along: None, locked: false, lockable: None }
         };
         if inf.locked && self.arrow.is_some() {
             inf.lockable = self.lock;
@@ -503,13 +519,14 @@ impl Engine {
             point: p,
             kind,
             guides: aligned.iter().map(|l| l.guide(p)).collect(),
+            along: None,
             locked: false,
             lockable: lock.map(Lock::Line),
         }
     }
 
     /// Every linear inference: the axes and the reference edge's directions from the
-    /// reference point, and the axes from the hovered point.
+    /// reference point, the axes from the hovered point, and the guide lines.
     fn lines(&self) -> Vec<Line> {
         let mut out = Vec::new();
         let along_axis = |v: DVec3| DVec3::AXES.iter().any(|a| a.cross(v).length() < 1e-9);
@@ -529,6 +546,17 @@ impl Engine {
             && self.reference.is_none_or(|r| r.distance(q) > TOLERANCE)
         {
             out.extend((0..3).map(|k| Line { origin: q, dir: DVec3::AXES[k], kind: Kind::FromPoint(k) }));
+        }
+        for g in &self.guides {
+            let GuideItem::Line { origin, dir } = *g else { continue };
+            let guide = Line { origin, dir, kind: Kind::OnGuide };
+            // Of two lines in one place the cursor is as near to both, so only one may stay: a line
+            // through the reference point, else the guide.
+            let same = |l: &Line| l.dir.cross(dir).length() < 1e-9 && guide.project(l.origin).distance(l.origin) <= TOLERANCE;
+            out.retain(|l| !(matches!(l.kind, Kind::FromPoint(_)) && same(l)));
+            if !out.iter().any(same) {
+                out.push(guide);
+            }
         }
         out
     }

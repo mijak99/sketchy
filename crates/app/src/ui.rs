@@ -6,6 +6,7 @@ use sketchy_core::camera::{Camera, StandardView};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use sketchy_core::guide::GuideItem;
 use sketchy_core::inference::{Arrow, DWELL, Engine, Inference, Kind, MeshIndex, Placed, Probe, RADIUS_PX, pick, pick_entity, screen_nearest};
 use sketchy_core::mesh::{Edge, EdgeId, TOLERANCE, VertexId};
 use sketchy_core::model::{DefId, Definition, Model, Placement, Scene, Snapshot, Tag, UNTAGGED};
@@ -67,6 +68,7 @@ enum Command {
     SelectAll,
     SelectNone,
     Delete,
+    DeleteGuides,
 }
 
 /// A toolbar button: icon name (icons.md), tool name, shortcut, and what it does
@@ -123,6 +125,8 @@ const SELECTED: Color32 = Color32::from_rgb(0, 0, 255);
 /// Section planes: the active one, and the others (SCN-008).
 const SECTION_ACTIVE: Color32 = Color32::from_rgb(255, 120, 0);
 const SECTION: Color32 = Color32::from_rgb(120, 120, 120);
+/// Guide lines and points (GUIDE-004).
+const GUIDE: Color32 = Color32::from_rgb(90, 90, 90);
 
 /// What the Eraser does to the edges it marks (ERASE-003).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,12 +228,14 @@ pub fn shown_as(kind: Kind) -> (Option<Marker>, Color32) {
         Kind::Endpoint => (Some(Marker::Dot), Color32::from_rgb(0, 170, 0)),
         Kind::Midpoint => (Some(Marker::Dot), Color32::from_rgb(0, 200, 210)),
         Kind::Intersection => (Some(Marker::Cross), Color32::BLACK),
+        Kind::GuidePoint => (Some(Marker::Dot), Color32::BLACK),
         Kind::OnEdge => (Some(Marker::Square), Color32::from_rgb(220, 0, 0)),
         Kind::OnFace => (Some(Marker::Diamond), Color32::from_rgb(0, 0, 220)),
         Kind::Axis(0) | Kind::FromPoint(0) => (None, RED_AXIS),
         Kind::Axis(1) | Kind::FromPoint(1) => (None, GREEN_AXIS),
         Kind::Axis(_) | Kind::FromPoint(_) => (None, BLUE_AXIS),
         Kind::Parallel | Kind::Perpendicular => (None, MAGENTA),
+        Kind::OnGuide => (None, GUIDE),
         Kind::Free => (None, Color32::BLACK),
     }
 }
@@ -434,6 +440,24 @@ fn bounds(points: impl IntoIterator<Item = DVec3>) -> Option<(DVec3, DVec3)> {
     points.into_iter().fold(None, |b, p| Some(b.map_or((p, p), |(lo, hi): (DVec3, DVec3)| (lo.min(p), hi.max(p)))))
 }
 
+/// The part of segment a-b inside `r`. In f64: the ends of a guide line project millions of pixels away.
+fn clip_line(a: DVec2, b: DVec2, r: Rect) -> Option<[Pos2; 2]> {
+    let (d, mut t0, mut t1) = (b - a, 0.0f64, 1.0f64);
+    let [left, right, top, bottom] = [r.left(), r.right(), r.top(), r.bottom()].map(f64::from);
+    for (p, q) in [(-d.x, a.x - left), (d.x, right - a.x), (-d.y, a.y - top), (d.y, bottom - a.y)] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else if p < 0.0 {
+            t0 = t0.max(q / p);
+        } else {
+            t1 = t1.min(q / p);
+        }
+    }
+    (t0 <= t1).then(|| [t0, t1].map(|t| a + d * t).map(|p| Pos2::new(p.x as f32, p.y as f32)))
+}
+
 /// The status bar hint for a tool.
 pub fn hint(tool: Tool) -> &'static str {
     match tool {
@@ -484,6 +508,7 @@ fn commands() -> Vec<(&'static str, Command)> {
             ("Select All", Command::SelectAll),
             ("Select None", Command::SelectNone),
             ("Delete", Command::Delete),
+            ("Delete Guides", Command::DeleteGuides),
         ])
         .collect()
 }
@@ -518,15 +543,20 @@ impl App {
 
     /// Where a model point shows in the window, if it is in front of the camera.
     pub fn to_screen(&self, p: DVec3) -> Option<Pos2> {
+        self.project(p).map(|p| Pos2::new(p.x as f32, p.y as f32))
+    }
+
+    /// `to_screen` in full precision, for points far outside the window.
+    fn project(&self, p: DVec3) -> Option<DVec2> {
         let c = &self.camera;
         if c.perspective && (p - c.eye).dot(c.forward()) <= 0.0 {
             return None;
         }
         let n = c.project(p, self.aspect());
         let r = self.viewport;
-        Some(Pos2::new(
-            r.left() + (n.x as f32 + 1.0) / 2.0 * r.width(),
-            r.top() + (1.0 - n.y as f32) / 2.0 * r.height(),
+        Some(DVec2::new(
+            r.left() as f64 + (n.x + 1.0) / 2.0 * r.width() as f64,
+            r.top() as f64 + (1.0 - n.y) / 2.0 * r.height() as f64,
         ))
     }
 
@@ -610,6 +640,46 @@ impl App {
             let back = (a - tip).normalized() * 7.0;
             for turn in [0.5f32, -0.5] {
                 painter.line_segment([tip, tip + egui::emath::Rot2::from_angle(turn) * back], stroke);
+            }
+        }
+    }
+
+    /// The guides of every definition drawn, in model coordinates (GUIDE-003, GUIDE-004).
+    fn guides(&self) -> Vec<GuideItem> {
+        self.placements.iter().flat_map(|p| self.model.defs[p.def].guides.iter().map(|g| g.mapped(&p.transform))).collect()
+    }
+
+    /// Draws a guide: a line dashed across the viewport, a point as a small cross (GUIDE-004).
+    fn draw_guide(&self, painter: &egui::Painter, g: &GuideItem) {
+        match *g {
+            GuideItem::Point(p) => {
+                let Some(p) = self.to_screen(p) else { return };
+                for d in [Vec2::new(4.0, 4.0), Vec2::new(4.0, -4.0)] {
+                    painter.line_segment([p - d, p + d], Stroke::new(1.0, GUIDE));
+                }
+            }
+            GuideItem::Line { origin, dir } => {
+                // 100 km each way, cut to what is in front of the camera.
+                let (mut lo, mut hi) = (-1e8f64, 1e8f64);
+                if self.camera.perspective {
+                    let f = self.camera.forward();
+                    let (a, b) = (dir.dot(f), (origin - self.camera.eye).dot(f));
+                    if a > 1e-9 {
+                        lo = lo.max((1.0 - b) / a);
+                    } else if a < -1e-9 {
+                        hi = hi.min((1.0 - b) / a);
+                    } else if b <= 1.0 {
+                        return;
+                    }
+                }
+                if lo >= hi {
+                    return;
+                }
+                let (Some(a), Some(b)) = (self.project(origin + dir * lo), self.project(origin + dir * hi)) else { return };
+                // Unclipped, a line millions of pixels long would make millions of dashes.
+                if let Some(line) = clip_line(a, b, self.viewport) {
+                    painter.extend(egui::Shape::dashed_line(&line, Stroke::new(1.0, GUIDE), 6.0, 4.0));
+                }
             }
         }
     }
@@ -1022,6 +1092,23 @@ impl App {
         self.commit("Erase");
     }
 
+    /// Edit > Delete Guides: every guide in the model, as one undo step (GUIDE-005).
+    pub fn delete_guides(&mut self) {
+        let mut ids: Vec<DefId> = self.model.placements().iter().map(|p| p.def).filter(|&d| !self.model.defs[d].guides.is_empty()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() {
+            return;
+        }
+        self.cancel();
+        self.steps.commit("Delete Guides", self.model.snapshot(&ids));
+        for d in ids {
+            self.model.defs[d].guides.clear();
+        }
+        self.edits += 1;
+        self.load();
+    }
+
     /// Edit > Unhide > All (ERASE-006).
     fn unhide_all(&mut self) {
         let before = self.work.mesh.clone();
@@ -1140,7 +1227,7 @@ impl App {
 
     /// The inferred point on the plane through `o` with normal `n`, as `on_plane` gives it.
     fn onto_plane(&self, inf: &Inference, pos: Pos2, o: DVec3, n: DVec3) -> DVec3 {
-        let point = matches!(inf.kind, Kind::Endpoint | Kind::Midpoint | Kind::Intersection | Kind::OnEdge);
+        let point = matches!(inf.kind, Kind::Endpoint | Kind::Midpoint | Kind::Intersection | Kind::GuidePoint | Kind::OnEdge);
         if !point && (inf.point - o).dot(n).abs() > TOLERANCE {
             let (ro, rd) = self.camera.ray(self.ndc(pos), self.aspect());
             let t = (o - ro).dot(n) / rd.dot(n);
@@ -1328,6 +1415,7 @@ impl App {
             Command::SelectAll => self.select_all(),
             Command::SelectNone => self.selection.clear(),
             Command::Delete => self.erase_selection(),
+            Command::DeleteGuides => self.delete_guides(),
         }
     }
 
@@ -1722,6 +1810,9 @@ impl App {
         if ui.add_enabled(any, egui::Button::new("Delete").shortcut_text("Delete")).clicked() {
             self.erase_selection();
         }
+        if ui.button("Delete Guides").clicked() {
+            self.delete_guides();
+        }
         ui.separator();
         if ui.add(egui::Button::new("Select All").shortcut_text("Ctrl+A")).clicked() {
             self.select_all();
@@ -1967,6 +2058,11 @@ impl App {
                 }
             }
         }
+        let guides = self.guides();
+        for g in &guides {
+            self.draw_guide(ui.painter(), g);
+        }
+        self.engine.guides = guides;
         self.taps(ui, mods);
         match self.tool {
             Tool::Line | Tool::Shape(_) => self.line_input(ui, &response, latest, mods, time),
@@ -2163,7 +2259,7 @@ impl App {
             let probe = probe(&self.camera, self.viewport, pos);
             let mut inf = self.engine.infer(&placed(&self.model, &self.indexes, &self.placements), &probe, time);
             // A point sets the factor level with it; otherwise the point of the line nearest the cursor.
-            if !matches!(inf.kind, Kind::Endpoint | Kind::Midpoint | Kind::Intersection | Kind::OnEdge) {
+            if !matches!(inf.kind, Kind::Endpoint | Kind::Midpoint | Kind::Intersection | Kind::GuidePoint | Kind::OnEdge) {
                 inf.point = f + d * screen_nearest(&probe, f, d).unwrap_or(1.0);
                 (inf.kind, inf.guides) = (Kind::Free, Vec::new());
             }
@@ -2438,7 +2534,7 @@ impl App {
             let mut inf = self.engine.infer(&placed(&self.model, &self.indexes, &self.placements), &probe, time);
             // A point, or a face out of the pushed face's plane, sets the distance level with it (PUSH-003).
             let level = (inf.point - from).dot(dir);
-            let point = matches!(inf.kind, Kind::Endpoint | Kind::Midpoint | Kind::Intersection | Kind::OnEdge);
+            let point = matches!(inf.kind, Kind::Endpoint | Kind::Midpoint | Kind::Intersection | Kind::GuidePoint | Kind::OnEdge);
             if !point && !(inf.kind == Kind::OnFace && level.abs() > TOLERANCE) {
                 inf.point = from + dir * screen_nearest(&probe, from, dir).unwrap_or(0.0);
                 inf.kind = Kind::Free;
@@ -2519,7 +2615,8 @@ impl App {
     /// The inference's lines, the segment being drawn, the marker and the tooltip (INF-012).
     fn draw_inference(&self, painter: &egui::Painter, inf: &Inference, cursor: Pos2) {
         let width = if inf.locked { 3.0 } else { 1.5 };
-        for g in &inf.guides {
+        // A guide line is drawn already, and needs a line of its own only to show it locked (INF-010, INF-012).
+        for g in inf.guides.iter().filter(|g| g.kind != Kind::OnGuide || inf.locked) {
             let (Some(a), Some(b)) = (self.to_screen(g.from), self.to_screen(g.to)) else { continue };
             let stroke = Stroke::new(width, shown_as(g.kind).1);
             if matches!(g.kind, Kind::FromPoint(_)) {
@@ -3065,6 +3162,8 @@ mod tests {
             (Kind::Perpendicular, None, magenta),
             (Kind::FromPoint(0), None, RED_AXIS),
             (Kind::FromPoint(2), None, BLUE_AXIS),
+            (Kind::GuidePoint, Some(Marker::Dot), black),
+            (Kind::OnGuide, None, GUIDE),
         ];
         for (kind, marker, colour) in table {
             assert_eq!(shown_as(kind), (marker, colour), "{kind:?}");
@@ -4874,5 +4973,63 @@ mod tests {
         settle(&mut h);
         assert_eq!((h.app.camera, &h.app.model), (camera, &model));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // GUIDE-003
+    #[test]
+    fn guide_003_the_line_tool_snaps_to_guides() {
+        let mut h = Harness::new();
+        h.line();
+        h.app.work.guides.push(GuideItem::Point(DVec3::new(500.0, 500.0, 0.0)));
+        h.app.work.guides.push(GuideItem::Line { origin: DVec3::new(0.0, -300.0, 0.0), dir: DVec3::X });
+        h.app.mesh_changed();
+        h.hover(DVec3::new(505.0, 495.0, 0.0));
+        let inf = h.app.inference.clone().unwrap();
+        assert_eq!((inf.kind, inf.point), (Kind::GuidePoint, DVec3::new(500.0, 500.0, 0.0)));
+        h.hover(DVec3::new(700.0, -305.0, 0.0));
+        assert_eq!(h.app.inference.as_ref().unwrap().kind, Kind::OnGuide);
+    }
+
+    // GUIDE-004
+    #[test]
+    fn guide_004_guides_of_placed_groups_show_where_the_group_is() {
+        let mut h = Harness::new();
+        grouped(&mut h, true);
+        let d = h.app.work.instances[0].def;
+        h.app.model.defs[d].guides.push(GuideItem::Point(DVec3::new(1.0, 2.0, 3.0)));
+        h.app.work.instances[0].transform = DAffine3::from_translation(DVec3::new(100.0, 0.0, 0.0));
+        h.app.mesh_changed();
+        assert_eq!(h.app.guides(), [GuideItem::Point(DVec3::new(101.0, 2.0, 3.0))]);
+    }
+
+    // GUIDE-004
+    #[test]
+    fn guide_004_a_guide_line_is_clipped_to_the_viewport() {
+        let r = Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 100.0));
+        let [a, b] = clip_line(DVec2::new(-1e8, 50.0), DVec2::new(1e8, 50.0), r).unwrap();
+        assert!(a.distance(pos2(0.0, 50.0)) < 0.2 && b.distance(pos2(200.0, 50.0)) < 0.2, "{a} {b}");
+        assert_eq!(clip_line(DVec2::new(-1e6, 150.0), DVec2::new(1e6, 150.0), r), None);
+        assert_eq!(clip_line(DVec2::new(-50.0, 0.0), DVec2::new(-10.0, 90.0), r), None);
+    }
+
+    // GUIDE-005
+    #[test]
+    fn guide_005_delete_guides_is_one_undo_step() {
+        let mut h = Harness::new();
+        h.line();
+        h.click_at(DVec3::ZERO);
+        h.app.delete_guides();
+        assert!(h.app.steps.names() == (None, None) && h.app.line.start.is_some(), "with no guides it does nothing");
+        h.key(Key::Escape, Modifiers::NONE);
+        h.app.work.guides = vec![GuideItem::Line { origin: DVec3::ZERO, dir: DVec3::X }, GuideItem::Point(DVec3::ONE)];
+        h.app.mesh_changed();
+        let rows = matches("delete g");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "Delete Guides");
+        h.app.run_command(rows[0].1);
+        assert!(h.app.work.guides.is_empty() && h.app.guides().is_empty());
+        assert_eq!(h.app.steps.names(), (Some("Delete Guides"), None));
+        h.app.undo(false);
+        assert_eq!(h.app.work.guides.len(), 2);
     }
 }

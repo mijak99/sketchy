@@ -5,6 +5,7 @@ pub mod camera;
 pub mod dxf_import;
 pub mod file;
 pub mod gltf_import;
+pub mod guide;
 pub mod inference;
 pub mod mesh;
 pub mod model;

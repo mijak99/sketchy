@@ -2,6 +2,7 @@
 
 use glam::{DVec3, dvec3};
 use sketchy_core::camera::{Camera, StandardView};
+use sketchy_core::guide::GuideItem;
 use sketchy_core::inference::{Arrow, Engine, Inference, Kind, MeshIndex, Placed, Probe, pick};
 use sketchy_core::mesh::Mesh;
 
@@ -289,6 +290,8 @@ fn inf_012_tooltips_name_each_inference() {
         Kind::Parallel,
         Kind::Perpendicular,
         Kind::FromPoint(0),
+        Kind::GuidePoint,
+        Kind::OnGuide,
     ]
     .map(Kind::tooltip)
     .into();
@@ -296,7 +299,7 @@ fn inf_012_tooltips_name_each_inference() {
         names,
         [
             "Endpoint", "Midpoint", "Intersection", "On Edge", "On Face", "On Red Axis", "On Green Axis",
-            "On Blue Axis", "Parallel to Edge", "Perpendicular to Edge", "From Point",
+            "On Blue Axis", "Parallel to Edge", "Perpendicular to Edge", "From Point", "Guide Point", "On Guide",
         ]
     );
 }
@@ -368,4 +371,64 @@ fn erase_004_hidden_edges_are_not_inferred() {
     assert_eq!(top(&mut Engine::default(), &m, dvec3(20.0, 15.0, 0.0)).kind, Kind::Endpoint);
     m.set_hidden(sketchy_core::mesh::EdgeId(0), true);
     assert_eq!(top(&mut Engine::default(), &m, dvec3(20.0, 15.0, 0.0)).kind, Kind::Free);
+}
+
+// GUIDE-003
+#[test]
+fn guide_003_snaps_to_guide_points_and_lines() {
+    let mut e = Engine::default();
+    e.guides = vec![GuideItem::Point(dvec3(500.0, 500.0, 0.0))];
+    let i = top(&mut e, &Mesh::new(), dvec3(510.0, 495.0, 0.0));
+    assert_eq!((i.kind, i.point), (Kind::GuidePoint, dvec3(500.0, 500.0, 0.0)));
+    assert_eq!(top(&mut e, &Mesh::new(), dvec3(300.0, 300.0, 0.0)).kind, Kind::Free);
+
+    // A guide line needs no reference point.
+    e.guides = vec![GuideItem::Line { origin: dvec3(0.0, 300.0, 0.0), dir: DVec3::X }];
+    let i = top(&mut e, &Mesh::new(), dvec3(700.0, 310.0, 0.0));
+    assert_eq!(i.kind, Kind::OnGuide);
+    assert!((i.point.y - 300.0).abs() < 1.0, "{}", i.point);
+    assert!(i.along.unwrap().cross(DVec3::X).length() < 1e-9);
+    // Held, it stays the inference.
+    e.hold(&i);
+    let i = top(&mut e, &Mesh::new(), dvec3(700.0, 600.0, 0.0));
+    assert!(i.locked && i.kind == Kind::OnGuide && (i.point.y - 300.0).abs() < 1e-6 && i.along == Some(DVec3::X));
+    e.release();
+
+    let m = line(dvec3(400.0, 0.0, 0.0), dvec3(400.0, 800.0, 0.0));
+    let i = top(&mut e, &m, dvec3(400.0, 300.0, 0.0));
+    assert_eq!(i.kind, Kind::Intersection);
+    assert!(i.point.distance(dvec3(400.0, 300.0, 0.0)) < 1.0, "{}", i.point);
+}
+
+// GUIDE-003
+#[test]
+fn guide_003_guide_points_show_through_faces() {
+    let mut m = Mesh::new();
+    square(&mut m, 1000.0, 500.0);
+    let mut e = Engine::default();
+    e.guides = vec![GuideItem::Point(dvec3(300.0, 300.0, 0.0))];
+    assert_eq!(top(&mut e, &m, dvec3(300.0, 300.0, 0.0)).kind, Kind::GuidePoint);
+}
+
+// GUIDE-003
+#[test]
+fn guide_003_along_is_the_direction_of_the_edge_under_the_cursor() {
+    let m = line(DVec3::ZERO, dvec3(1000.0, 0.0, 0.0));
+    let mut e = Engine::default();
+    let i = top(&mut e, &m, dvec3(300.0, 20.0, 0.0));
+    assert_eq!(i.kind, Kind::OnEdge);
+    assert!(i.along.unwrap().cross(DVec3::X).length() < 1e-9);
+    assert_eq!(top(&mut e, &m, DVec3::ZERO).along, None, "an endpoint has no direction");
+}
+
+// GUIDE-003
+#[test]
+fn guide_003_a_guide_along_an_axis_line_does_not_flicker() {
+    let mut e = from(dvec3(100.0, 300.0, 0.0));
+    e.guides = vec![GuideItem::Line { origin: dvec3(-40.0, 300.0, 0.0), dir: DVec3::X }];
+    let c = camera(StandardView::Iso);
+    for k in 0..200 {
+        let i = infer_at(&mut e, &Mesh::new(), &c, dvec3(400.0 + k as f64 * 3.7, 301.0, 0.0), 0.0);
+        assert_eq!(i.kind, Kind::Axis(0), "step {k}");
+    }
 }
