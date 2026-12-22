@@ -1,10 +1,10 @@
 ---
 id: TASK-30
 title: Protractor with angled guide lines
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-20T13:01:00Z'
-updated_date: '2026-12-22T23:56:00Z'
+updated_date: '2026-12-22T23:59:00Z'
 labels:
   - feat
 dependencies:
@@ -19,8 +19,8 @@ Protractor: measure an angle and make angled guide lines. Click the vertex, clic
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Protractor: click the vertex, click the zero-degree direction, click or type the angle: an angled guide line through the vertex, one undo step
-- [ ] #2 Arrows lock the rotation plane (again frees it); a Ctrl tap toggles making a guide, leaving only the measured angle in the Measurements box
+- [x] #1 Protractor: click the vertex, click the zero-degree direction, click or type the angle: an angled guide line through the vertex, one undo step
+- [x] #2 Arrows lock the rotation plane (again frees it); a Ctrl tap toggles making a guide, leaving only the measured angle in the Measurements box
 <!-- AC:END -->
 
 ## Definition of Done
@@ -78,4 +78,12 @@ Step 6. Verify and finish: cargo build; cargo test; cargo clippy --all-targets -
 Triage: feat (label set). Spec required (GUIDE-010 appended to docs/specs/guides.md, modeler-ux.md sentence). No ADR. Risk: ambiguity low (decisions in the plan), impact radius small (one tool, mirrors Rotate), reversibility easy, UI impact new (a tool).
 
 Split from TASK-22; depends on TASK-29 (guides.rs module, App::place, the Ctrl-tap arm in fn taps) and so on TASK-22. Deliberately not built (ponytail): Alt to free the protractor from its plane, 15-degree snapping.
+
+Implemented per plan. Additions: the guide shows as a preview before it is placed; the idle hint says when a Ctrl tap has turned guides off; Rotate and the Protractor share one plane choice (App::on_protractor). Review found that rounding noise could turn a typed angle clockwise when the cursor had only drifted along the zero direction; fixed in the shared sign(), so Rotate gets the fix too.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Protractor (toolbar, Tools menu, search): click the vertex, the zero-degree direction, then the angle, or type degrees or a slope: a guide line through the vertex, one undo step. Arrows lock the plane; a Ctrl tap toggles measuring only. Spec GUIDE-010. Full test suite, clippy and devkit check pass; independent review had no blockers and both findings were fixed (one also fixes Rotate). Tried in the real renderer through a scripted run (guides_screenshot, writes target/protractor.png). Not tried by hand with a mouse in the running app.
+<!-- SECTION:FINAL_SUMMARY:END -->
