@@ -1,7 +1,7 @@
 ---
 id: TASK-25
 title: Axes tool
-status: In Progress
+status: Review
 assignee: []
 created_date: '2026-12-19T21:49:00Z'
 updated_date: '2026-12-23T00:04:00Z'
@@ -20,9 +20,9 @@ Axes: place a custom drawing origin and axis orientation by clicking origin, red
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Three clicks (origin, red-axis point, green-axis point) place the drawing axes; the drawn axes move
-- [ ] #2 Inference axis lines, arrow-key locks and the protractor colour follow the new axes; the ground plane does not
-- [ ] #3 The axes are saved: format version 4 files keep them and version 1 to 3 files still open
+- [x] #1 Three clicks (origin, red-axis point, green-axis point) place the drawing axes; the drawn axes move
+- [x] #2 Inference axis lines, arrow-key locks and the protractor colour follow the new axes; the ground plane does not
+- [x] #3 The axes are saved: format version 4 files keep them and version 1 to 3 files still open
 <!-- AC:END -->
 
 ## Definition of Done
@@ -62,4 +62,18 @@ Step 6. Verify and finish: cargo build; cargo test; cargo clippy --all-targets -
 Triage: feat (label set). Spec required (new docs/specs file, see the plan). No ADR. Risk: ambiguity medium (axes semantics fixed in the plan), impact radius high (Model, file format version 3, inference, render, app), reversibility hard (a file format version once released), UI impact new (a tool). Riskiest of the small tickets; stop and ask if a step grows.
 
 Acceptance criteria changed from the original: 'undoably' dropped (undo snapshots hold definitions only, like tags and scenes) and 'Measurements box follows' replaced by what actually uses the axes.
+
+Implemented per the plan's decisions, with these departures:
+- Format version 4, not 3: TASK-22 (guides) took version 3. Acceptance criterion 3 is reworded to match.
+- The engine gets the axes as Engine::axes, set each frame beside Engine::guides, instead of a Probe field and an extra Engine::arrow parameter: one place to set, no test churn.
+- The drawn axes are placed by the shader from uniforms instead of re-uploading vertices. The shader dashes the negative half by summing the vertex coordinates, which the planned transformed vertices would have broken for turned axes.
+- Arrow keys lock directions while placing the axes (INF-011).
+Review found that a third click far out and close to the red line gave axes a saved file would refuse to open; the frame is now built from cross products and tested through encode and decode.
+Also corrects SRCH-002, which TASK-22 should have extended with Delete Guides.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Axes tool (toolbar, Tools menu, search): click the origin, a point on the red axis and a point towards the green axis; the drawn axes move, and inference lines, arrow locks and the protractor follow. The ground plane, standard views, drawing planes, rectangle sides and Scale grips stay with X, Y and Z. Saved in format version 4; versions 1 to 3 still open. Not an undo step, as planned. Specs AXES-001..004. Full test suite, clippy and devkit check pass; independent review had no blockers and its should-fix findings were fixed. Tried in the real renderer through a scripted run (axes_screenshot, writes target/axes.png): axes lie along a turned rectangle and the Line tool snaps On Red Axis. Not tried by hand with a mouse in the running app. Pre-existing: ADR 0005 mentions "version 2 today"; left alone as an ADR.
+<!-- SECTION:FINAL_SUMMARY:END -->
