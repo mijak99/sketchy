@@ -4,7 +4,7 @@ title: Axes tool
 status: In Progress
 assignee: []
 created_date: '2026-12-19T21:49:00Z'
-updated_date: '2026-12-22T23:59:00Z'
+updated_date: '2026-12-23T00:04:00Z'
 labels:
   - feat
 dependencies:
@@ -22,7 +22,7 @@ Axes: place a custom drawing origin and axis orientation by clicking origin, red
 <!-- AC:BEGIN -->
 - [ ] #1 Three clicks (origin, red-axis point, green-axis point) place the drawing axes; the drawn axes move
 - [ ] #2 Inference axis lines, arrow-key locks and the protractor colour follow the new axes; the ground plane does not
-- [ ] #3 The axes are saved: format version 3 files keep them and version 1 and 2 files still open
+- [ ] #3 The axes are saved: format version 4 files keep them and version 1 to 3 files still open
 <!-- AC:END -->
 
 ## Definition of Done
