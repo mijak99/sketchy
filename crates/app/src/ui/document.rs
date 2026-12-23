@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
-use sketchy_core::dxf_import;
+use sketchy_core::section::SectionPlane;
+use sketchy_core::{dxf_export, dxf_import};
 use sketchy_core::file::{self, EXTENSION};
 use sketchy_core::gltf_import::{self, Imported};
 use sketchy_core::model::{Model, ROOT};
@@ -46,6 +47,8 @@ pub enum Job {
     Open { thread: JoinHandle<Result<Model, String>>, path: PathBuf, recovered: bool },
     /// A glTF binary or DXF drawing being read for File > Import... (GLTF-001, DXF-001).
     Import { thread: JoinHandle<Result<Loaded, String>>, path: PathBuf },
+    /// A section cut being written as DXF (DXFX-001).
+    Export { thread: JoinHandle<std::io::Result<()>>, path: PathBuf },
 }
 
 /// What an import file read holds, by the file's extension (DXF-001).
@@ -212,6 +215,29 @@ impl App {
         self.job = Some(Job::Import { thread, path });
     }
 
+    /// Export Section as DXF: writes the cut of `plane`, in model coordinates, through what the
+    /// viewport draws to a file picked (DXFX-001).
+    pub fn export_section(&mut self, plane: &SectionPlane) {
+        self.wait();
+        // A save that just failed says why first.
+        if self.ask.is_some() {
+            return;
+        }
+        let bytes = match dxf_export::export(&self.model, &self.placements, plane) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                self.ask = Some(Ask::Failed(format!("Could not export the section: {e}")));
+                return;
+            }
+        };
+        let Some(mut path) = self.pick_export() else { return };
+        if path.extension().is_none() {
+            path.set_extension("dxf");
+        }
+        let to = path.clone();
+        self.job = Some(Job::Export { thread: thread::spawn(move || file::write(&to, &bytes)), path });
+    }
+
     /// Adds what a file read holds to the top level, as one undo step (GLTF-001, GLTF-006, DXF-010).
     fn add_imported(&mut self, loaded: Loaded, path: &Path) {
         self.cancel();
@@ -280,6 +306,22 @@ impl App {
         self.picked.take()
     }
 
+    /// The DXF file the Export dialog returns (ADR 0006, DXFX-001); tests answer in `picked`.
+    #[cfg(not(test))]
+    fn pick_export(&mut self) -> Option<PathBuf> {
+        let mut dialog = rfd::FileDialog::new().add_filter("DXF drawing", &["dxf"]);
+        if let Some(dir) = self.file.as_deref().and_then(Path::parent) {
+            dialog = dialog.set_directory(dir);
+        }
+        let name = self.file.as_deref().and_then(Path::file_stem).map_or("Untitled".into(), |n| n.to_string_lossy());
+        dialog.set_file_name(format!("{name}.dxf")).save_file()
+    }
+
+    #[cfg(test)]
+    fn pick_export(&mut self) -> Option<PathBuf> {
+        self.picked.take()
+    }
+
     fn start_open(&mut self, path: PathBuf, recovered: bool) {
         let from = if recovered { file::recovery(&path) } else { path.clone() };
         self.job = Some(Job::Open { thread: thread::spawn(move || file::read(&from)), path, recovered });
@@ -328,6 +370,10 @@ impl App {
                 Ok(loaded) => self.add_imported(loaded, &path),
                 Err(e) => self.ask = Some(Ask::Failed(format!("Could not import \"{}\": {e}", name_of(Some(&path))))),
             },
+            Job::Export { thread, path } => match thread.join().expect("writing a file does not panic") {
+                Ok(()) => self.saved_label = format!("Exported {}", name_of(Some(&path))),
+                Err(e) => self.ask = Some(Ask::Failed(format!("Could not export \"{}\": {e}", name_of(Some(&path))))),
+            },
             Job::Open { thread, path, recovered } => match thread.join().expect("reading a file does not panic") {
                 Ok(model) => {
                     if let Some(old) = &self.file
@@ -351,7 +397,7 @@ impl App {
         self.now = ctx.input(|i| i.time);
         if let Some(job) = &self.job {
             let done = match job {
-                Job::Save { thread, .. } => thread.is_finished(),
+                Job::Save { thread, .. } | Job::Export { thread, .. } => thread.is_finished(),
                 Job::Open { thread, .. } => thread.is_finished(),
                 Job::Import { thread, .. } => thread.is_finished(),
             };

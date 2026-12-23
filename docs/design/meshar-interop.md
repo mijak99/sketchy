@@ -33,7 +33,9 @@ meshar's drawings are DXF R2010 in metres: `plan.dxf` and one `wall_NN.dxf` elev
 
 ## DXF export
 
-A section plane exports its cut as a 2D DXF R2010 in metres, with the units set in its header, looking along the plane's normal. It uses meshar's layer names for the same meaning: CUT for edges cut by the plane and VISIBLE for edges beyond it, so drawings from either tool look alike in a CAD program. Visible tags become further layers with their own names.
+A section plane exports its cut as a 2D DXF R2010 in metres, with the units set in its header, looking along the plane's normal. It uses meshar's layer names for the same meaning: CUT for edges cut by the plane and VISIBLE for edges beyond it, so drawings from either tool look alike in a CAD program. Visible tags become further layers with their own names, holding the edges beyond the cut of what is on them; what the plane cuts is on CUT whatever its tag. Edges behind faces are drawn too: there is no hidden-line removal.
+
+`sketchy_core::dxf_export::export` makes the file's bytes from the placements the viewport draws, writing the group codes itself ([ADR 0011](../adr/0011-dxf-export-written-by-hand.md)), so it is tested without a window, and by reading its files back with the `dxf` crate. The app shell writes them on a background thread ([dxf-export.md](../specs/dxf-export.md)).
 
 ## glTF export
 

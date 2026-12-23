@@ -45,7 +45,7 @@ With an active section plane, the viewport SHALL not draw the faces and edges on
 
 ### SCN-008: Section plane entities
 Status: approved
-Every section plane shown SHALL be drawn as a rectangle in its plane, around the model as seen along the plane's normal with a margin of a tenth of its size, with an arrow at each corner the way it faces: orange when active, grey otherwise, blue when selected. A click on its outline with the Select tool SHALL select it, and Entity Info SHALL name it "Section Plane". Delete and the context menu's Erase SHALL erase it; Move, Rotate and Scale SHALL move it with the selection, and a copy SHALL leave it out. Its context menu SHALL hold Activate, which makes it the active section plane or, when it already is, leaves none active, and Reverse, which turns its arrows the other way as one undo step.
+Every section plane shown SHALL be drawn as a rectangle in its plane, around the model as seen along the plane's normal with a margin of a tenth of its size, with an arrow at each corner the way it faces: orange when active, grey otherwise, blue when selected. A click on its outline with the Select tool SHALL select it, and Entity Info SHALL name it "Section Plane". Delete and the context menu's Erase SHALL erase it; Move, Rotate and Scale SHALL move it with the selection, and a copy SHALL leave it out. Its context menu SHALL hold Activate, which makes it the active section plane or, when it already is, leaves none active; Reverse, which turns its arrows the other way as one undo step, and Export Section as DXF ([dxf-export.md](dxf-export.md)).
 
 ### SCN-009: Saved with the document
 Status: approved

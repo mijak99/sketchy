@@ -1696,6 +1696,10 @@ impl App {
                 self.reverse(i);
                 ui.close();
             }
+            if ui.button("Export Section as DXF").clicked() {
+                self.export_section(&self.work.sections[i].clone());
+                ui.close();
+            }
         }
         if instances.iter().any(|&i| self.shared(i)) && ui.button("Make Unique").clicked() {
             self.make_unique();
@@ -4652,6 +4656,43 @@ mod tests {
             _ => panic!("{:?}", h.app.ask),
         }
         assert_eq!((h.app.model.clone(), h.app.steps.names()), (before, (Some("Import"), None)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // DXFX-001, DXFX-005
+    #[test]
+    fn dxfx_001_dxfx_005_a_section_plane_exports_its_cut() {
+        use sketchy_core::section::SectionPlane;
+        let dir = temp_dir("export-dxf");
+        let mut h = Harness::new();
+        boxed_scene(&mut h);
+        h.app.work.sections.push(SectionPlane { id: 1, origin: DVec3::new(0.0, 400.0, 0.0), normal: DVec3::Y });
+        h.app.commit("Section Plane");
+        h.app.saved = h.app.edits;
+        let s = h.app.work.sections[0];
+
+        // A cancelled dialog writes nothing.
+        h.app.export_section(&s);
+        assert!(h.app.job.is_none() && h.app.ask.is_none());
+
+        // The plane need not be the active one.
+        assert_eq!(h.app.model.active_section, None);
+        h.app.picked = Some(dir.join("front"));
+        h.app.export_section(&s);
+        settle(&mut h);
+        assert_eq!((h.app.saved_label.as_str(), h.app.ask.clone()), ("Exported front.dxf", None));
+        assert!(!h.app.modified(), "the document is as it was");
+        let back = sketchy_core::dxf_import::import(&std::fs::read(dir.join("front.dxf")).unwrap(), "front").unwrap();
+        let cut = back.layers.iter().find(|l| l.name == "CUT").unwrap();
+        assert_eq!(cut.mesh.bounds(), Some((DVec3::ZERO, DVec3::new(1000.0, 1000.0, 0.0))));
+
+        // Nothing to draw, and a file that cannot be written, say why.
+        h.app.export_section(&SectionPlane { origin: DVec3::new(0.0, 9000.0, 0.0), ..s });
+        assert_eq!(h.app.ask.take(), Some(Ask::Failed("Could not export the section: the section plane leaves nothing to draw".into())));
+        h.app.picked = Some(dir.join("missing").join("front.dxf"));
+        h.app.export_section(&s);
+        settle(&mut h);
+        assert!(matches!(&h.app.ask, Some(Ask::Failed(m)) if m.starts_with("Could not export \"front.dxf\": ")), "{:?}", h.app.ask);
         let _ = std::fs::remove_dir_all(dir);
     }
 
