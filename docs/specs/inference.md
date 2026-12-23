@@ -24,7 +24,7 @@ Points and edges hidden behind a face SHALL not be inferred.
 
 ### INF-004: Along an axis
 Status: approved
-With a reference point, the cursor SHALL snap to the red, green or blue axis direction through the reference point (On Red Axis, On Green Axis, On Blue Axis) when that line shows within 10 pixels of the cursor, at the point of the line that shows nearest the cursor.
+With a reference point, the cursor SHALL snap to the red, green or blue direction of the drawing axes ([axes.md](axes.md)) through the reference point (On Red Axis, On Green Axis, On Blue Axis) when that line shows within 10 pixels of the cursor, at the point of the line that shows nearest the cursor.
 
 ### INF-005: Parallel and perpendicular to an edge
 Status: approved
@@ -37,7 +37,7 @@ Hovering over an edge for 0.25 s SHALL make it the reference edge. With a refere
 
 ### INF-006: From a point
 Status: approved
-Hovering over an endpoint, midpoint or intersection for 0.25 s SHALL make it the hovered point. The cursor SHALL then snap to the red, green and blue axis lines through the hovered point (From Point), which SHALL show as a dotted line from the hovered point.
+Hovering over an endpoint, midpoint or intersection for 0.25 s SHALL make it the hovered point. The cursor SHALL then snap to the lines through the hovered point along the drawing axes (From Point), which SHALL show as a dotted line from the hovered point.
 
 ### INF-007: Intersections
 Status: approved

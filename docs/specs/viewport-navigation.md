@@ -12,7 +12,7 @@ The point under the cursor is the point that pan, zoom and recentre pivot on (NA
 
 ### NAV-001: Axes, horizon and ground
 Status: approved
-The viewport SHALL show the red, green and blue axes along X, Y and Z through the model origin, solid on their positive side and dotted on their negative side, over a sky above the horizon and a ground below it.
+The viewport SHALL show the red, green and blue drawing axes ([axes.md](axes.md)), in a new document X, Y and Z through the model origin, solid on their positive side and dotted on their negative side, over a sky above the horizon and a ground below it.
 
 ### NAV-002: Orbit
 Status: approved

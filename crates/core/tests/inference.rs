@@ -1,6 +1,6 @@
 //! Inference engine behaviour (docs/specs/inference.md).
 
-use glam::{DVec3, dvec3};
+use glam::{DAffine3, DVec3, dvec3};
 use sketchy_core::camera::{Camera, StandardView};
 use sketchy_core::guide::GuideItem;
 use sketchy_core::inference::{Arrow, Engine, Inference, Kind, MeshIndex, Placed, Probe, pick};
@@ -433,4 +433,30 @@ fn guide_003_a_guide_along_an_axis_line_does_not_flicker() {
         let i = infer_at(&mut e, &Mesh::new(), &c, dvec3(400.0 + k as f64 * 3.7, 301.0, 0.0), 0.0);
         assert_eq!(i.kind, Kind::Axis(0), "step {k}");
     }
+}
+
+// AXES-003
+#[test]
+fn axes_003_axis_lines_and_locks_follow_the_drawing_axes() {
+    let turned = DAffine3::from_translation(dvec3(50.0, 60.0, 0.0)) * DAffine3::from_rotation_z(std::f64::consts::FRAC_PI_4);
+    let red = turned.matrix3.x_axis;
+    let mut e = from(DVec3::ZERO);
+    e.axes = turned;
+    let i = top(&mut e, &Mesh::new(), red * 800.0 + dvec3(8.0, -8.0, 0.0));
+    assert_eq!(i.kind, Kind::Axis(0));
+    assert!(i.point.cross(red).length() < 1e-6, "{}", i.point);
+    assert_ne!(top(&mut e, &Mesh::new(), dvec3(800.0, 5.0, 0.0)).kind, Kind::Axis(0));
+    // From a hovered point too.
+    let m = line(dvec3(-900.0, 0.0, 0.0), dvec3(-900.0, -700.0, 0.0));
+    let c = camera(StandardView::Top);
+    infer_at(&mut e, &m, &c, dvec3(-900.0, 0.0, 0.0), 0.0);
+    infer_at(&mut e, &m, &c, dvec3(-900.0, 0.0, 0.0), 0.3);
+    let i = infer_at(&mut e, &m, &c, dvec3(-900.0, 0.0, 0.0) + turned.matrix3.y_axis * 600.0, 0.4);
+    assert_eq!(i.kind, Kind::FromPoint(1));
+    e.arrow(Arrow::Left, DVec3::ZERO);
+    let i = top(&mut e, &Mesh::new(), dvec3(100.0, 700.0, 0.0));
+    assert!(i.locked && i.kind == Kind::Axis(1) && i.point.cross(turned.matrix3.y_axis).length() < 1e-6, "{}", i.point);
+    // The ground the cursor falls on is the same.
+    e.clear_locks();
+    assert!(infer_at(&mut e, &Mesh::new(), &camera(StandardView::Iso), dvec3(900.0, 200.0, 0.0), 0.0).point.z.abs() < 1e-6);
 }

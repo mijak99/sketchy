@@ -75,7 +75,7 @@ After the second click, or after a rotation before the next starts, a typed numb
 
 ### XFORM-010: Scale grips
 Status: approved
-With the Scale tool, a click on an entity with nothing on a grip SHALL select it. The selection's box, aligned with the axes, SHALL show grips at its corners, the middles of its edges and the middles of its faces, leaving out those that coincide on a flat selection. A press on a grip SHALL start scaling about the opposite grip, or about the box's centre while Ctrl (Option on macOS) is held; the factor SHALL follow the cursor along the line from that point through the grip. A corner grip SHALL scale uniformly and an edge or face grip only along the axes it moves on; holding Shift SHALL swap the two. A click, or the release ending a drag, SHALL commit the scale as one undo step named Scale.
+With the Scale tool, a click on an entity with nothing on a grip SHALL select it. The selection's box, aligned with X, Y and Z, SHALL show grips at its corners, the middles of its edges and the middles of its faces, leaving out those that coincide on a flat selection. A press on a grip SHALL start scaling about the opposite grip, or about the box's centre while Ctrl (Option on macOS) is held; the factor SHALL follow the cursor along the line from that point through the grip. A corner grip SHALL scale uniformly and an edge or face grip only along the axes it moves on; holding Shift SHALL swap the two. A click, or the release ending a drag, SHALL commit the scale as one undo step named Scale.
 
 ### XFORM-011: Typed factor and length
 Status: approved

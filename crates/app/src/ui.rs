@@ -21,6 +21,7 @@ mod document;
 use document::{Ask, Job};
 pub use document::Then;
 
+use crate::axes::AxesTool;
 use crate::guides::{Outcome, ProtractorTool, TapeTool};
 use crate::line::{Commit, LineTool};
 use crate::offset::OffsetTool;
@@ -42,6 +43,7 @@ pub enum Tool {
     Scale,
     TapeMeasure,
     Protractor,
+    Axes,
     Orbit,
     Pan,
     Zoom,
@@ -95,7 +97,7 @@ pub const TOOLBAR: &[&[Button]] = &[
     &[("scale", "Scale", "S", Some(Action::Tool(Tool::Scale))), ("offset", "Offset", "F", Some(Action::Tool(Tool::Offset)))],
     &[("tape-measure", "Tape Measure", "T", Some(Action::Tool(Tool::TapeMeasure))), ("dimensions", "Dimensions", "", None)],
     &[("protractor", "Protractor", "", Some(Action::Tool(Tool::Protractor))), ("text", "Text", "", None)],
-    &[("axes", "Axes", "", None)],
+    &[("axes", "Axes", "", Some(Action::Tool(Tool::Axes)))],
     &[("orbit", "Orbit", "O", Some(Action::Tool(Tool::Orbit))), ("pan", "Pan", "H", Some(Action::Tool(Tool::Pan)))],
     &[("zoom", "Zoom", "Z", Some(Action::Tool(Tool::Zoom))), ("zoom-window", "Zoom Window", "", Some(Action::Tool(Tool::ZoomWindow)))],
     &[("zoom-extents", "Zoom Extents", "Shift+Z", Some(Action::ZoomExtents)), ("previous", "Previous", "", Some(Action::Previous))],
@@ -309,6 +311,7 @@ pub struct App {
     scale: ScaleTool,
     tape: TapeTool,
     protractor: ProtractorTool,
+    axes: AxesTool,
     /// The cursor's inference while a drawing tool is active.
     inference: Option<Inference>,
     /// Shift or Alt was down in the last frame.
@@ -388,6 +391,7 @@ impl Default for App {
             scale: ScaleTool::default(),
             tape: TapeTool::default(),
             protractor: ProtractorTool::default(),
+            axes: AxesTool::default(),
             inference: None,
             lock_held: false,
             copy_tap: Tap::default(),
@@ -477,6 +481,7 @@ pub fn hint(tool: Tool) -> &'static str {
         Tool::Scale => ScaleTool::default().hint(),
         Tool::TapeMeasure => TapeTool::default().hint(),
         Tool::Protractor => ProtractorTool::default().hint(),
+        Tool::Axes => AxesTool::default().hint(),
         Tool::Select => "Select objects. Shift to extend select. Drag mouse to select multiple.",
         Tool::Lasso => {
             "Drag a loop around objects: clockwise selects what is inside, counter-clockwise what it touches. Shift = Toggle, Alt = Add, Shift+Alt = Subtract."
@@ -1000,6 +1005,7 @@ impl App {
             || self.scale.line().is_some()
             || self.tape.busy()
             || self.protractor.plane().is_some()
+            || self.axes.origin().is_some()
             || self.outline.is_some()
             || self.marked.is_some()
             || !self.typed.is_empty()
@@ -1195,6 +1201,7 @@ impl App {
             Tool::Scale => self.scale.hint(),
             Tool::TapeMeasure => self.tape.hint(),
             Tool::Protractor => self.protractor.hint(),
+            Tool::Axes => self.axes.hint(),
             t => hint(t),
         }
     }
@@ -1212,6 +1219,7 @@ impl App {
             Tool::Rotate => self.rotate.plane().map(|p| p.0),
             Tool::TapeMeasure => self.tape.start(),
             Tool::Protractor => self.protractor.plane().map(|p| p.0),
+            Tool::Axes => self.axes.origin(),
             _ => self.line.start,
         }
     }
@@ -1407,6 +1415,7 @@ impl App {
         self.scale.escape();
         self.tape.escape();
         self.protractor.escape();
+        self.axes.escape();
         self.error = None;
         self.marked = None;
         self.outline = None;
@@ -1431,7 +1440,7 @@ impl App {
                     self.push.forget();
                     self.push.copy = false;
                     self.offset.forget();
-                    (self.mover, self.rotate, self.scale, self.tape, self.protractor) = Default::default();
+                    (self.mover, self.rotate, self.scale, self.tape, self.protractor, self.axes) = Default::default();
                     self.error = None;
                     if let Tool::Shape(s) = t {
                         self.shape = ShapeTool::new(s);
@@ -1764,19 +1773,20 @@ impl App {
                             ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_))));
                         }
                         _ if m.ctrl || m.command || m.alt => {}
-                        // Line, Move, Arc, 2 Point Arc and Tape Measure lock directions with the arrows (modeler-ux.md, Tools).
+                        // Line, Move, Arc, 2 Point Arc, Tape Measure and Axes lock directions with the arrows (modeler-ux.md, Tools).
                         // Rotate's and Protractor's arrows lock the protractor's plane; again, they free it (XFORM-008, GUIDE-010).
                         _ if arrow.is_some() && matches!(self.tool, Tool::Rotate | Tool::Protractor) => {
+                            let m = self.model.axes.matrix3;
                             let n = match key {
-                                Key::ArrowRight => DVec3::X,
-                                Key::ArrowLeft => DVec3::Y,
-                                Key::ArrowUp => DVec3::Z,
+                                Key::ArrowRight => m.x_axis,
+                                Key::ArrowLeft => m.y_axis,
+                                Key::ArrowUp => m.z_axis,
                                 _ => continue,
                             };
                             let locked = if self.tool == Tool::Rotate { &mut self.rotate.locked } else { &mut self.protractor.locked };
                             *locked = (*locked != Some(n)).then_some(n);
                         }
-                        _ if arrow.is_some() && matches!(self.tool, Tool::Line | Tool::Move | Tool::TapeMeasure | Tool::Shape(Shape::Arc | Shape::TwoPointArc)) => {
+                        _ if arrow.is_some() && matches!(self.tool, Tool::Line | Tool::Move | Tool::TapeMeasure | Tool::Axes | Tool::Shape(Shape::Arc | Shape::TwoPointArc)) => {
                             let toward = self.inference.as_ref().map_or(DVec3::ZERO, |i| i.point);
                             self.engine.arrow(arrow.expect("matched"), toward);
                         }
@@ -2131,6 +2141,7 @@ impl App {
             self.draw_guide(ui.painter(), g);
         }
         self.engine.guides = guides;
+        self.engine.axes = self.model.axes;
         self.taps(ui, mods);
         match self.tool {
             Tool::Line | Tool::Shape(_) => self.line_input(ui, &response, latest, mods, time),
@@ -2143,6 +2154,7 @@ impl App {
             Tool::Scale => self.scale_input(ui, &response, latest, mods, time),
             Tool::TapeMeasure => self.tape_input(ui, &response, latest, time),
             Tool::Protractor => self.protractor_input(ui, &response, latest, time),
+            Tool::Axes => self.axes_input(ui, &response, latest, time),
             Tool::SectionPlane => self.section_input(ui, &response, latest),
             _ => {}
         }
@@ -2361,12 +2373,42 @@ impl App {
         self.inference = Some(inf);
     }
 
+    /// The Axes tool's pointer input: the origin, a point on the red axis, then one towards the
+    /// green axis (AXES-002). Like tags and scenes, the axes are no undo step.
+    fn axes_input(&mut self, ui: &egui::Ui, response: &egui::Response, pointer: Option<Pos2>, time: f64) {
+        let Some(pos) = pointer.filter(|p| self.viewport.contains(*p)) else { return };
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(DWELL));
+        let inf = self.infer(pos, time, false);
+        if response.hovered() && ui.input(|i| i.pointer.primary_pressed()) {
+            let result = self.axes.click(inf.point);
+            self.error = result.err();
+            if let Ok(Some(axes)) = result {
+                self.model.axes = axes;
+                self.edits += 1;
+            }
+            if result.is_ok() {
+                self.line_moved();
+            }
+        }
+        let painter = ui.painter();
+        for (line, colour) in self.axes.preview(inf.point).into_iter().zip([RED_AXIS, GREEN_AXIS]) {
+            if let [Some(a), Some(b)] = line.map(|p| self.to_screen(p)) {
+                painter.line_segment([a, b], Stroke::new(2.0, colour));
+            }
+        }
+        self.draw_inference(painter, &inf, pos);
+        if self.inference.as_ref() != Some(&inf) {
+            ui.ctx().request_repaint();
+        }
+        self.inference = Some(inf);
+    }
+
     /// The protractor: a circle about `c` on the plane with normal `n`, in the colour of the axis
     /// it is perpendicular to, and lines to the start and end of the angle.
     fn draw_protractor(&self, painter: &egui::Painter, c: DVec3, n: DVec3, start: Option<DVec3>, end: DVec3) {
         let depth = if self.camera.perspective { (c - self.camera.eye).dot(self.camera.forward()).max(1.0) } else { 1.0 };
         let r = 40.0 * self.camera.view_height(depth) / self.viewport.height() as f64;
-        let axis = (0..3).find(|&k| DVec3::AXES[k].cross(n).length() < 1e-9);
+        let axis = (0..3).find(|&k| self.model.axes.matrix3.col(k).cross(n).length() < 1e-9);
         let colour = axis.map_or(Color32::BLACK, |k| [RED_AXIS, GREEN_AXIS, BLUE_AXIS][k]);
         let (u, v) = n.any_orthonormal_pair();
         let circle: Option<Vec<Pos2>> = (0..=48).map(|i| {
@@ -5363,5 +5405,62 @@ mod tests {
         h.type_text("90");
         h.key(Key::Enter, Modifiers::NONE);
         assert!(matches!(h.app.work.guides[..], [GuideItem::Line { dir, .. }] if dir.distance(DVec3::Z) < 1e-3), "{:?}", h.app.work.guides);
+    }
+
+    // AXES-001
+    #[test]
+    fn axes_001_button_menu_hints_and_esc() {
+        let mut h = Harness::new();
+        h.app.camera.set_view(StandardView::Top);
+        assert_eq!(find("Axes").3, Some(Action::Tool(Tool::Axes)));
+        assert!(TOOLS_MENU.contains(&"Axes"));
+        h.app.run(Action::Tool(Tool::Axes));
+        assert_eq!(h.app.hint(), "Select the new origin.");
+        assert_eq!(h.app.measurement(), ("", String::new()));
+        h.click_at(DVec3::new(300.0, 0.0, 0.0));
+        assert_eq!(h.app.hint(), "Select a point on the red axis.");
+        h.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(h.app.hint(), "Select the new origin.");
+        assert_eq!(h.app.model.axes, DAffine3::IDENTITY);
+    }
+
+    // AXES-002, AXES-003
+    #[test]
+    fn axes_002_axes_003_three_clicks_place_the_axes_tools_follow() {
+        let mut h = Harness::new();
+        h.app.camera.set_view(StandardView::Top);
+        h.app.run(Action::Tool(Tool::Axes));
+        let o = DVec3::new(300.0, 100.0, 0.0);
+        h.click_at(o);
+        let edits = h.app.edits;
+        h.click_at(o);
+        assert_eq!(h.app.hint(), "Click away from the origin.");
+        assert!(h.app.model.axes == DAffine3::IDENTITY && h.app.edits == edits);
+        h.click_at(o + DVec3::new(500.0, 500.0, 0.0));
+        assert_eq!(h.app.hint(), "Select a point in the green axis direction.");
+        h.click_at(o + DVec3::new(0.0, 700.0, 0.0));
+        let f = h.app.model.axes;
+        let red = DVec3::new(1.0, 1.0, 0.0).normalize();
+        assert!(f.translation.distance(o) < 1.0 && f.matrix3.x_axis.distance(red) < 1e-2 && f.matrix3.z_axis.distance(DVec3::Z) < 1e-9, "{f:?}");
+        assert_eq!((h.app.edits, h.app.steps.names()), (edits + 1, (None, None)), "a change to save, but no undo step");
+
+        // The Line tool's axis inference and arrow lock run along the new red axis.
+        h.line();
+        let start = DVec3::new(-400.0, -400.0, 0.0);
+        h.click_at(start);
+        h.hover(start + f.matrix3.x_axis * 700.0 + DVec3::new(4.0, -4.0, 0.0));
+        assert_eq!(h.app.inference.as_ref().unwrap().kind, Kind::Axis(0));
+        h.key(Key::ArrowRight, Modifiers::NONE);
+        h.hover(start + DVec3::new(900.0, 100.0, 0.0));
+        let at = h.app.inference.as_ref().unwrap().point - start;
+        // The start lies a hair off the point clicked, by the screen's rounding.
+        assert!(at.cross(f.matrix3.x_axis).length() < 0.01 && at.length() > 100.0, "{at}");
+        // Rotate's and the Protractor's planes lock to the new axes.
+        h.key(Key::Q, Modifiers::NONE);
+        h.key(Key::ArrowRight, Modifiers::NONE);
+        assert_eq!(h.app.rotate.locked, Some(f.matrix3.x_axis));
+        h.app.run(Action::Tool(Tool::Protractor));
+        h.key(Key::ArrowLeft, Modifiers::NONE);
+        assert_eq!(h.app.protractor.locked, Some(f.matrix3.y_axis));
     }
 }

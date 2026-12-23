@@ -2,7 +2,7 @@
 
 struct Uniforms {
     view_proj: mat4x4<f32>,
-    // xyz: model origin relative to the eye; w: dash length of the negative axes.
+    // xyz: the drawing axes' origin relative to the eye; w: dash length of the negative axes.
     origin: vec4<f32>,
     forward: vec4<f32>,
     // xyz: right times the half view width (tangent in perspective, model units in parallel).
@@ -12,6 +12,10 @@ struct Uniforms {
     eye: vec4<f32>,
     // The active section plane: a point rel from the eye is cut away when dot(xyz, rel) + w < 0.
     clip: vec4<f32>,
+    // The drawing axes' red, green and blue directions.
+    red: vec4<f32>,
+    green: vec4<f32>,
+    blue: vec4<f32>,
 }
 
 // Whether the active section plane cuts away a point relative to the eye; points within
@@ -83,7 +87,7 @@ struct AxisOut {
 
 @vertex
 fn axis_vs(@location(0) p: vec3<f32>, @location(1) color: vec3<f32>) -> AxisOut {
-    let world = u.origin.xyz + p;
+    let world = u.origin.xyz + u.red.xyz * p.x + u.green.xyz * p.y + u.blue.xyz * p.z;
     return AxisOut(u.view_proj * vec4<f32>(world, 1.0), color, p.x + p.y + p.z);
 }
 

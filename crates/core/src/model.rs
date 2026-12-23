@@ -101,6 +101,9 @@ pub struct Model {
     pub active_section: Option<SectionRef>,
     /// The view when the document was saved; `None` in a format version 1 file (SCN-009).
     pub camera: Option<Camera>,
+    /// The drawing axes: a right-handed orthonormal frame, whose columns are the red, green and
+    /// blue directions (AXES-002).
+    pub axes: DAffine3,
 }
 
 impl Default for Model {
@@ -112,6 +115,7 @@ impl Default for Model {
             scenes: Vec::new(),
             active_section: None,
             camera: None,
+            axes: DAffine3::IDENTITY,
         }
     }
 }

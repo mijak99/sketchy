@@ -25,7 +25,7 @@ The whole of sketchy's user interface. A SketchUp user finds the same tools, sho
 - **Menu bar**: File, Edit, View, Camera, Draw, Tools, Window, Help, holding the same commands under the same menus as SketchUp.
 - **Toolbar**: a two-column tool set on the left, in SketchUp's Large Tool Set order: Select/Lasso, Paint Bucket/Eraser, Make Component, Line, Rectangle/Rotated Rectangle, Circle/Polygon, Arc/2 Point Arc, Move/Push/Pull, Rotate/Follow Me, Scale/Offset, Tape Measure/Dimensions, Protractor/Text, Axes, then Orbit/Pan, Zoom/Zoom Window, Zoom Extents/Previous and Section Plane. Tools sketchy lacks leave no gap. Each button shows its icon ([icons.md](icons.md)), and its tooltip gives the tool's name and shortcut.
 - **Scene tabs**: above the viewport, one per scene; clicking a tab animates the camera to it.
-- **Viewport**: red, green and blue axes for X, Y and Z, a horizon and a ground plane. Front faces have a light default colour and back faces blue-grey, so reversed faces stand out. Selected edges are blue and selected faces carry a blue stipple. Hidden and softened edges are not drawn.
+- **Viewport**: red, green and blue drawing axes, for X, Y and Z until the Axes tool moves them, a horizon and a ground plane. Front faces have a light default colour and back faces blue-grey, so reversed faces stand out. Selected edges are blue and selected faces carry a blue stipple. Hidden and softened edges are not drawn.
 - **Tray**: collapsible panels on the right: Entity Info, Materials, Components, Tags, Scenes, Outliner.
 - **Units**: a new document is in millimetres.
 - **Status bar**: on the left, the active tool's hint and modifier keys; on the right, the Measurements box with its label (Length, Distance, Angle, Dimensions…) and value.
@@ -106,6 +106,8 @@ Navigation works in the middle of any tool operation without cancelling it.
 Offset does not yet build the Alt overlap its row lists; the tool offsets a face without overlapping the result.
 
 Hiding guides and selecting single guides are not built; Edit > Delete Guides removes them all. The Tape Measure does not measure an edge under a hovering cursor, and resizes without asking first, as Undo takes it back. The Protractor has no Alt to free it from its plane, and does not snap to steps of 15 degrees.
+
+The Axes tool takes three clicks: the origin, a point on the red axis and a point towards the green axis. Inferences, arrow locks and the protractor then follow the axes; the ground plane, standard views, the plane shapes are drawn on, a rectangle's sides and Scale's grips do not. There is no command to reset the axes, and placing them is not undoable.
 
 Every drawing tool closes a coplanar loop into a face. Drawing an edge across a face splits it. Pushing a face down onto a parallel face behind it cuts a hole through.
 

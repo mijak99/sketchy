@@ -218,6 +218,8 @@ pub struct Engine {
     pub reference: Option<DVec3>,
     /// The guides shown, in model coordinates (GUIDE-003).
     pub guides: Vec<GuideItem>,
+    /// The drawing axes, whose columns are the red, green and blue directions (AXES-003).
+    pub axes: DAffine3,
     lock: Option<Lock>,
     arrow: Option<Arrow>,
     ref_edge: Option<RefEdge>,
@@ -525,13 +527,20 @@ impl Engine {
         }
     }
 
+    /// The red, green and blue directions.
+    fn directions(&self) -> [DVec3; 3] {
+        let m = self.axes.matrix3;
+        [m.x_axis, m.y_axis, m.z_axis]
+    }
+
     /// Every linear inference: the axes and the reference edge's directions from the
     /// reference point, the axes from the hovered point, and the guide lines.
     fn lines(&self) -> Vec<Line> {
         let mut out = Vec::new();
-        let along_axis = |v: DVec3| DVec3::AXES.iter().any(|a| a.cross(v).length() < 1e-9);
+        let axes = self.directions();
+        let along_axis = |v: DVec3| axes.iter().any(|a| a.cross(v).length() < 1e-9);
         if let Some(r) = self.reference {
-            out.extend((0..3).map(|k| Line { origin: r, dir: DVec3::AXES[k], kind: Kind::Axis(k) }));
+            out.extend((0..3).map(|k| Line { origin: r, dir: axes[k], kind: Kind::Axis(k) }));
             if let Some(e) = self.ref_edge {
                 let (par, perp) = (e.dir(), e.perpendicular());
                 if !along_axis(par) {
@@ -545,7 +554,7 @@ impl Engine {
         if let Some(q) = self.ref_point
             && self.reference.is_none_or(|r| r.distance(q) > TOLERANCE)
         {
-            out.extend((0..3).map(|k| Line { origin: q, dir: DVec3::AXES[k], kind: Kind::FromPoint(k) }));
+            out.extend((0..3).map(|k| Line { origin: q, dir: axes[k], kind: Kind::FromPoint(k) }));
         }
         for g in &self.guides {
             let GuideItem::Line { origin, dir } = *g else { continue };
@@ -615,10 +624,11 @@ impl Engine {
             return;
         }
         let Some(r) = self.reference else { return };
+        let axes = self.directions();
         let line = match arrow {
-            Arrow::Right => Line { origin: r, dir: DVec3::X, kind: Kind::Axis(0) },
-            Arrow::Left => Line { origin: r, dir: DVec3::Y, kind: Kind::Axis(1) },
-            Arrow::Up => Line { origin: r, dir: DVec3::Z, kind: Kind::Axis(2) },
+            Arrow::Right => Line { origin: r, dir: axes[0], kind: Kind::Axis(0) },
+            Arrow::Left => Line { origin: r, dir: axes[1], kind: Kind::Axis(1) },
+            Arrow::Up => Line { origin: r, dir: axes[2], kind: Kind::Axis(2) },
             Arrow::Down => {
                 let Some(e) = self.ref_edge else { return };
                 let v = toward - r;
@@ -629,7 +639,7 @@ impl Engine {
             }
         };
         // A direction along an axis shows as that axis (INF-005).
-        let kind = (0..3).find(|&k| DVec3::AXES[k].cross(line.dir).length() < 1e-9).map_or(line.kind, Kind::Axis);
+        let kind = (0..3).find(|&k| axes[k].cross(line.dir).length() < 1e-9).map_or(line.kind, Kind::Axis);
         self.lock = Some(Lock::Line(Line { kind, ..line }));
         self.arrow = Some(arrow);
     }

@@ -11,7 +11,8 @@ use sketchy_core::section::SectionPlane;
 use sketchy_core::select::{Entity, Selection};
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// Half length of each axis line, in mm.
+/// Half length of each axis line, in mm. The lines run along X, Y and Z; the shader places them
+/// on the drawing axes (AXES-002).
 const AXIS_LENGTH: f32 = 1e7;
 
 pub struct Renderer {
@@ -190,7 +191,7 @@ impl Renderer {
         });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 4 * (16 + 6 * 4),
+            size: 4 * (16 + 9 * 4),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -290,7 +291,7 @@ impl Renderer {
         }
     }
 
-    fn write_uniforms(&self, queue: &wgpu::Queue, camera: &Camera, aspect: f64, section: Option<&SectionPlane>) {
+    fn write_uniforms(&self, queue: &wgpu::Queue, camera: &Camera, aspect: f64, section: Option<&SectionPlane>, axes: &DAffine3) {
         let f = camera.forward();
         let half_h = if camera.perspective {
             (camera.fov_deg.to_radians() / 2.0).tan()
@@ -299,7 +300,7 @@ impl Renderer {
         };
         let r = camera.right() * half_h * aspect;
         let up = camera.up * half_h;
-        let o = -camera.eye;
+        let o = axes.translation - camera.eye;
         let mut u: Vec<f32> = camera.view_proj(aspect).as_mat4().to_cols_array().to_vec();
         let dash = (camera.distance() / 100.0) as f32;
         u.extend([o.x as f32, o.y as f32, o.z as f32, dash]);
@@ -309,6 +310,9 @@ impl Renderer {
         let persp = if camera.perspective { 1.0 } else { 0.0 };
         u.extend([camera.eye.z as f32, persp, 0.0, 0.0]);
         u.extend(clip_plane(section, camera.eye));
+        for k in 0..3 {
+            u.extend(axes.matrix3.col(k).as_vec3().extend(0.0).to_array());
+        }
         queue.write_buffer(&self.uniforms, 0, &as_bytes(&u));
     }
 
@@ -389,7 +393,7 @@ impl Renderer {
         let own = (data.len() / INSTANCE_FLOATS) as u32;
         data.extend(instance(&active.transform, self.meshes[&active.def].origin, eye, false));
         let (instances, _) = vertex_buffer(device, "instances", &data, INSTANCE_FLOATS).expect("the top level is drawn");
-        self.write_uniforms(queue, frame.camera, aspect, frame.section.as_ref());
+        self.write_uniforms(queue, frame.camera, aspect, frame.section.as_ref(), &frame.model.axes);
 
         for (id, deltas) in output.textures_delta.set.drain() {
             for delta in &deltas {

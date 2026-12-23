@@ -1,6 +1,7 @@
 //! sketchy: the app shell. `sketchy --screenshot <file.png>` renders one frame
 //! offscreen and saves it instead of opening a window.
 
+mod axes;
 mod guides;
 mod icons;
 mod line;
@@ -616,5 +617,32 @@ mod tests {
         frames.push(vec![]);
         screenshot(out, &mut app, frames);
         assert_eq!(app.measurement().0, "Angle");
+    }
+
+    /// The drawing axes placed along a rectangle at an angle, and a line being drawn along the red
+    /// one; saves target/axes.png for a look against modeler-ux.md.
+    #[test]
+    #[ignore = "needs a GPU; writes target/axes.png"]
+    fn axes_screenshot() {
+        const OUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/axes.png");
+        let mut app = ui::App::default();
+        let turned = glam::DAffine3::from_translation(dvec3(500.0, 300.0, 0.0)) * glam::DAffine3::from_rotation_z(0.5);
+        let p = [(0.0, 0.0), (2000.0, 0.0), (2000.0, 1000.0), (0.0, 1000.0), (0.0, 0.0)].map(|(x, y)| turned.transform_point3(dvec3(x, y, 0.0)));
+        app.work.mesh.add_polyline(&p, None);
+        app.mesh_changed();
+        screenshot(OUT, &mut app, vec![]);
+        app.run(ui::Action::Tool(ui::Tool::Axes));
+        let click = |app: &ui::App, p: glam::DVec3| {
+            let pos = app.to_screen(p).expect("in view");
+            [true, false].map(|pressed| vec![Event::PointerMoved(pos), Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }])
+        };
+        let frames = [p[0], p[1], p[3]].iter().flat_map(|&p| click(&app, p)).collect();
+        screenshot(OUT, &mut app, frames);
+        assert!(app.model.axes.abs_diff_eq(turned, 1e-6), "{:?}", app.model.axes);
+        app.run(ui::Action::Tool(ui::Tool::Line));
+        let mut frames = click(&app, turned.transform_point3(dvec3(-600.0, -800.0, 0.0))).to_vec();
+        frames.push(vec![Event::PointerMoved(app.to_screen(turned.transform_point3(dvec3(900.0, -798.0, 0.0))).expect("in view"))]);
+        frames.push(vec![]);
+        screenshot(OUT, &mut app, frames);
     }
 }

@@ -16,7 +16,7 @@ Shift+S SHALL open the search box with the cursor in it and the text empty; pres
 
 ### SRCH-002: Matching
 Status: approved
-The box SHALL list every toolbar tool whose action exists, then the commands New, Open..., Save, Save As..., Import..., Undo, Redo, Select All, Select None and Delete, in that order; a tool not built yet SHALL not be listed. A query SHALL match a name case-insensitively when the query appears in the name; names starting with the query SHALL come first, then the rest in list order, at most 8 rows. An empty query SHALL list nothing, and a query matching nothing SHALL show one disabled row "No match".
+The box SHALL list every toolbar tool whose action exists, then the commands New, Open..., Save, Save As..., Import..., Undo, Redo, Select All, Select None, Delete and Delete Guides, in that order; a tool not built yet SHALL not be listed. A query SHALL match a name case-insensitively when the query appears in the name; names starting with the query SHALL come first, then the rest in list order, at most 8 rows. An empty query SHALL list nothing, and a query matching nothing SHALL show one disabled row "No match".
 
 #### Scenario: Typing a prefix
 - GIVEN the search box is open

@@ -4,12 +4,12 @@ use std::f64::consts::TAU;
 use std::fs;
 use std::path::PathBuf;
 
-use glam::{DAffine3, DVec3, dvec3};
+use glam::{DAffine3, DMat3, DVec3, dvec3};
 use sketchy_core::guide::GuideItem;
 use sketchy_core::file::{self, MAGIC, VERSION, decode, encode, read, recovery};
 use sketchy_core::mesh::{Curve, EdgeId, FaceId, Mesh};
 use sketchy_core::camera::Camera;
-use sketchy_core::model::{Instance, Model, ROOT, Scene, SectionRef, Tag};
+use sketchy_core::model::{Definition, Instance, Model, ROOT, Scene, SectionRef, Tag};
 use sketchy_core::section::SectionPlane;
 use sketchy_core::transform::Items;
 
@@ -135,18 +135,62 @@ fn guide_002_version_2_files_still_open() {
     assert!(back.defs[ROOT].guides.is_empty());
 }
 
+/// The model as format version 3 wrote it.
+#[derive(serde::Serialize)]
+struct ModelV3 {
+    defs: Vec<Definition>,
+    versions: u64,
+    tags: Vec<Tag>,
+    scenes: Vec<Scene>,
+    active_section: Option<SectionRef>,
+    camera: Option<Camera>,
+}
+
+// AXES-004, FILE-004
+#[test]
+fn axes_004_version_3_files_still_open() {
+    let mut model = Model::default();
+    model.defs[ROOT].mesh.add_edge(DVec3::ZERO, dvec3(1000.0, 0.0, 0.0));
+    model.defs[ROOT].guides.push(GuideItem::Point(dvec3(1.0, 2.0, 3.0)));
+    model.camera = Some(Camera::default());
+    let old = ModelV3 { defs: model.defs.clone(), versions: 0, tags: model.tags.clone(), scenes: vec![], active_section: None, camera: model.camera };
+    let header = [MAGIC.as_slice(), &3u32.to_le_bytes()].concat();
+    let back = decode(&postcard::to_extend(&old, header).unwrap()).unwrap();
+    assert_eq!(back, model);
+    assert_eq!(back.axes, DAffine3::IDENTITY);
+}
+
+// AXES-004, FILE-005
+#[test]
+fn axes_004_axes_are_saved_and_checked() {
+    let mut model = model();
+    model.axes = DAffine3::from_translation(dvec3(10.0, -20.0, 0.5)) * DAffine3::from_rotation_z(0.3) * DAffine3::from_rotation_x(0.7);
+    let back = decode(&encode(&model)).unwrap();
+    assert_eq!(back, model);
+    assert_eq!(encode(&back), encode(&model));
+
+    let mirrored = DMat3::from_cols(DVec3::Y, DVec3::X, DVec3::Z);
+    let skewed = DMat3::from_cols(DVec3::X, dvec3(0.6, 0.8, 0.0), DVec3::Z);
+    for m in [DMat3::from_diagonal(DVec3::splat(2.0)), skewed, mirrored, DMat3::ZERO, DMat3::from_diagonal(DVec3::splat(f64::NAN))] {
+        model.axes = DAffine3::from_mat3(m);
+        assert_eq!(decode(&encode(&model)).unwrap_err(), "damaged: its axes are not orthonormal", "{m}");
+    }
+    model.axes = DAffine3::from_translation(DVec3::splat(f64::INFINITY));
+    assert!(decode(&encode(&model)).is_err());
+}
+
 // FILE-004
 #[test]
 fn file_004_header_and_versions() {
     let bytes = encode(&model());
     assert_eq!(&bytes[..8], b"SKETCHY\0");
-    assert_eq!(bytes[8..12], 3u32.to_le_bytes());
-    assert_eq!((MAGIC, VERSION), (b"SKETCHY\0", 3));
+    assert_eq!(bytes[8..12], 4u32.to_le_bytes());
+    assert_eq!((MAGIC, VERSION), (b"SKETCHY\0", 4));
 
     let mut newer = bytes.clone();
     newer[8..12].copy_from_slice(&(VERSION + 1).to_le_bytes());
     let e = decode(&newer).unwrap_err();
-    assert!(e.contains("version 4") && e.contains("up to version 3") && e.contains("newer sketchy"), "{e}");
+    assert!(e.contains("version 5") && e.contains("up to version 4") && e.contains("newer sketchy"), "{e}");
 
     assert_eq!(decode(b"PK\x03\x04 a zip file").unwrap_err(), "not a sketchy document");
     assert!(decode(&bytes[..10]).unwrap_err().starts_with("damaged"));
