@@ -1,10 +1,10 @@
 ---
 id: TASK-14
 title: DXF export of section cuts
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-17T22:35:00Z'
-updated_date: '2026-12-17T22:35:00Z'
+updated_date: '2026-12-23T00:04:00Z'
 labels:
   - feat
 dependencies:
